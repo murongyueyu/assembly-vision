@@ -67,6 +67,46 @@ AV = os.path.join(ROOT, "assembly_vision")
 sys.path.insert(0, AV)
 
 OUT_DIR = os.path.join(ROOT, "ai_测试工具", "工位帧")
+
+_CJK_FONT_PATHS = [
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+    r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\simhei.ttf",
+]
+_hud_font = {"f": None, "tried": False}
+
+
+def _draw_hud_cjk(canvas, lines, y0=0, color=(230, 230, 230), bg=(25, 25, 25), size=15):
+    """在 canvas 顶部（从 y0 起）逐行画中文 HUD；成功返回 True，缺字体/PIL 返回 False。"""
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except Exception:                                              # noqa: BLE001
+        return False
+    if not _hud_font["tried"]:
+        _hud_font["tried"] = True
+        for p in _CJK_FONT_PATHS:
+            if os.path.exists(p):
+                try:
+                    _hud_font["f"] = ImageFont.truetype(p, size)
+                    break
+                except Exception:                                  # noqa: BLE001
+                    pass
+    font = _hud_font["f"]
+    if font is None:
+        return False
+    h = 20 * len(lines)
+    strip = canvas[y0:y0 + h]
+    if strip.shape[0] < h:
+        return False
+    img = Image.new("RGB", (strip.shape[1], h), (bg[2], bg[1], bg[0]))
+    d = ImageDraw.Draw(img)
+    for i, t in enumerate(lines):
+        d.text((6, i * 20 + 1), t, font=font, fill=(color[2], color[1], color[0]))
+    strip[:] = np.asarray(img)[..., ::-1]
+    return True
 WIN = "D435 工位实时调试"
 
 # 键盘 -> (控件名, 步长)。负号键在 OpenCV 里是 `-`，加号是 `=`（不用按 Shift）
@@ -676,17 +716,20 @@ def main() -> int:
                 lines.append("  [/]V下界 -=S下界 ,/.闭运算 ;/'H下界 9/0H上界   ★ 边缘闪烁→降 V 下界")
             lines.append("按键: q退出 s存图 w写配置 r恢复 | a掩膜 c轮廓 g金属 h手套 d详情 空格暂停 f切换模式")
             lines.append("相机键: [/]曝光 -/=增益 ,/.白平衡 ;/'亮度 9/0对比 o/p伽马 k/l饱和 n/m锐度 b=AWB 1精细")
-            y = 0
-            for i, t in enumerate(lines):
-                cv2.rectangle(canvas, (0, y), (canvas.shape[1], y + 20), (25, 25, 25), -1)
-                cv2.putText(canvas, t, (6, y + 15), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
-                            (230, 230, 230), 1, cv2.LINE_AA)
-                y += 20
+            y = 20 * len(lines)
+            # ★ 中文用 PIL + CJK 字体画（cv2.putText 不支持中文，会显示成问号）；
+            #   没有字体/PIL 时才退回 putText。
+            if not _draw_hud_cjk(canvas, lines):
+                y = 0
+                for i, t in enumerate(lines):
+                    cv2.rectangle(canvas, (0, y), (canvas.shape[1], y + 20), (25, 25, 25), -1)
+                    cv2.putText(canvas, t, (6, y + 15), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
+                                (230, 230, 230), 1, cv2.LINE_AA)
+                    y += 20
             if last_msg and (time.perf_counter() - last_msg_t) < 3.0:
-                cv2.putText(canvas, last_msg, (6, y + 16), cv2.FONT_HERSHEY_SIMPLEX,
-                            0.5, (0, 0, 0), 3, cv2.LINE_AA)
-                cv2.putText(canvas, last_msg, (6, y + 16), cv2.FONT_HERSHEY_SIMPLEX,
-                            0.5, (0, 255, 255), 1, cv2.LINE_AA)
+                if not _draw_hud_cjk(canvas, [last_msg], y0=y, color=(255, 255, 0), bg=(0, 0, 0)):
+                    cv2.putText(canvas, last_msg, (6, y + 16), cv2.FONT_HERSHEY_SIMPLEX,
+                                0.5, (0, 255, 255), 1, cv2.LINE_AA)
 
         if args.scale and abs(args.scale - 1.0) > 1e-6:
             canvas = cv2.resize(canvas, None, fx=args.scale, fy=args.scale,
