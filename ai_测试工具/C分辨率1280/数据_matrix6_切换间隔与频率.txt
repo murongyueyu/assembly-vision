@@ -1,0 +1,8 @@
+== SWITCH=0.001 | 30
+RESULT {"W": 1280, "H": 720, "mode": "asis", "ui_fps_cap": 30, "secs": 35.0, "ui_calls_per_s": 21.6, "distinct_frames_per_s": 7.4, "recog_frames_per_s": 1.3, "cpu_pct": 58.7, "temp": 59.4, "cam_fps": null, "build_ms_mean": 1.5, "render_ms_mean": 32.4}
+== X=1 | 15
+RESULT {"W": 1280, "H": 720, "mode": "asis", "ui_fps_cap": 15, "secs": 27.0, "ui_calls_per_s": 14.1, "distinct_frames_per_s": 9.4, "recog_frames_per_s": 1.7, "cpu_pct": 62.1, "temp": 60.861, "cam_fps": null, "build_ms_mean": 1.2, "render_ms_mean": 41.6}
+== SWITCH=0.001 | 15
+RESULT {"W": 1280, "H": 720, "mode": "asis", "ui_fps_cap": 15, "secs": 27.2, "ui_calls_per_s": 14.1, "distinct_frames_per_s": 9.1, "recog_frames_per_s": 1.7, "cpu_pct": 62.0, "temp": 62.322, "cam_fps": null, "build_ms_mean": 1.3, "render_ms_mean": 42.1}
+== SWITCH=0.0005 | 12
+RESULT {"W": 1280, "H": 720, "mode": "asis", "ui_fps_cap": 12, "secs": 26.1, "ui_calls_per_s": 11.8, "distinct_frames_per_s": 8.7, "recog_frames_per_s": 1.8, "cpu_pct": 60.8, "temp": 62.809, "cam_fps": null, "build_ms_mean": 1.2, "render_ms_mean": 43.9}

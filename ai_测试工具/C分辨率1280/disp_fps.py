@@ -15,6 +15,7 @@ from assemvision.ui import make_renderer
 W, H, MODE, UIFPS, SECS = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], int(sys.argv[4]), float(sys.argv[5])
 integ = sys.argv[6] if len(sys.argv) > 6 else 'config/abcde_integration_pi_performance_candidate.yaml'
 camp = os.environ.get('CAM_YAML', 'config/camera.yaml')
+if os.environ.get('SWITCH'): sys.setswitchinterval(float(os.environ['SWITCH']))   # 仅内存：线程切换间隔
 cam = load_config(camp); wp = load_config('config/workpiece.yaml'); calib = load_config('config/calibration.yaml', required=False)
 cam.set('realsense.width', W); cam.set('realsense.height', H)
 pipe = Pipeline(cam, wp, calib, integration_path=os.path.abspath(integ), tray_observer_runtime_path=os.path.abspath('config/tray_observer_runtime.yaml'))
@@ -30,8 +31,9 @@ def tmp(): return float(open('/sys/class/thermal/thermal_zone0/temp').read()) / 
 pipe.start(); print('started', pipe.source.name, W, H, MODE, 'ui_fps', UIFPS, 'runtime', rt, flush=True)
 time.sleep(6)
 calls = []; ids = []; proc = set()
+T = {'build': [], 'render': []}
 def get():
-    st = pipe.build_ui_state()
+    _a = time.time(); st = pipe.build_ui_state(); T['build'].append((time.time() - _a) * 1000)
     snap = getattr(pipe, '_d_snapshot', None)
     if snap is not None and snap[0] is not None: proc.add(snap[0].index)
     idx = snap[0].index if (snap is not None and snap[0] is not None) else -1
@@ -46,6 +48,17 @@ def get():
 r = make_renderer('opencv', window='disp', fullscreen=False, display=(1024, 768), panel_ratio=float(wp.get('ui.panel_ratio', 0.2)),
                   font_path=str(wp.get('ui.font_path', '')), colors=wp.get('ui.colors', None), video_fps=int(wp.get('ui.video_fps', 30)), actions={})
 if rt and hasattr(r, 'cache_unchanged'): r.cache_unchanged = True
+_orig = r.render
+import cProfile, pstats, io
+_prof = cProfile.Profile() if os.environ.get('PROFILE_RENDER') else None
+def _timed(state):
+    a = time.time()
+    if _prof: _prof.enable()
+    out = _orig(state)
+    if _prof: _prof.disable()
+    T['render'].append((time.time() - a) * 1000)
+    return out
+r.render = _timed
 c0 = cpu(); t0 = time.time(); n_target = int(SECS * UIFPS) + 5
 import threading
 def stopper():
@@ -62,5 +75,19 @@ d = len(set(ids[use[0]:])) if use else 0
 res = dict(W=W, H=H, mode=MODE, ui_fps_cap=UIFPS, secs=round(el, 1), ui_calls_per_s=round(len(use) / max(t_use, 1e-3), 1),
            distinct_frames_per_s=round(d / max(t_use, 1e-3), 1), recog_frames_per_s=round(len(proc) / max(el - 6 if False else el, 1e-3), 1),
            cpu_pct=round(100 * (1 - (c1[1] - c0[1]) / (c1[0] - c0[0])), 1), temp=tmp(), cam_fps=pipe.sh.stats.get('FPS'))
+res['n_render'] = len(T['render']); res['render_ms_p95'] = round(sorted(T['render'])[int(.95*len(T['render']))],1) if T['render'] else None
+res['build_ms_mean'] = round(sum(T['build']) / max(1, len(T['build'])), 1); res['render_ms_mean'] = round(sum(T['render']) / max(1, len(T['render'])), 1)
+if _prof:
+    _s = io.StringIO(); pstats.Stats(_prof, stream=_s).sort_stats('tottime').print_stats(14); print(_s.getvalue()[:3500])
 print('RESULT', json.dumps(res, ensure_ascii=False), flush=True)
-pipe.stop(); os._exit(0)
+if os.environ.get('ISOLATE'):
+    pipe.stop(); time.sleep(1)
+    st = pipe.build_ui_state(); import cProfile, pstats, io
+    for _ in range(5): _orig(st)
+    pr = cProfile.Profile(); a = time.time(); pr.enable()
+    for _ in range(100): _orig(st)
+    pr.disable(); print('ISOLATED render ms/call', round((time.time() - a) * 10, 1))
+    o = io.StringIO(); pstats.Stats(pr, stream=o).sort_stats('tottime').print_stats(12); print(o.getvalue()[:2800])
+else:
+    pipe.stop()
+os._exit(0)

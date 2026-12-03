@@ -1,0 +1,1 @@
+started RealSenseSource(SN=262322070302, 1280x720@30, USB=3.2) 1280 720 asis ui_fps 15 runtime {'observer_workers': 4, 'opencv_threads': 1, 'ui_fps': 30, 'correlation_backend': 'box_sum_cached', 'execution_backend': 'process', 'live_preview': True}

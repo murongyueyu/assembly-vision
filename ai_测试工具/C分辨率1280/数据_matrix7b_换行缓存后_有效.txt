@@ -1,0 +1,13 @@
+新版已就位
+== wrapcache 1280 720 cap30
+RESULT {"W": 1280, "H": 720, "mode": "asis", "ui_fps_cap": 30, "secs": 34.2, "ui_calls_per_s": 22.1, "distinct_frames_per_s": 8.2, "recog_frames_per_s": 1.3, "cpu_pct": 58.7, "temp": 61.835, "cam_fps": null, "n_render": 730, "render_ms_p95": 60.3, "build_ms_mean": 1.5, "render_ms_mean": 30.9}
+== wrapcache 640 480 cap30
+RESULT {"W": 640, "H": 480, "mode": "asis", "ui_fps_cap": 30, "secs": 31.6, "ui_calls_per_s": 23.8, "distinct_frames_per_s": 12.2, "recog_frames_per_s": 4.2, "cpu_pct": 56.7, "temp": 62.322, "cam_fps": null, "n_render": 730, "render_ms_p95": 42.6, "build_ms_mean": 1.3, "render_ms_mean": 28.8}
+== wrapcache 1280 720 cap20
+RESULT {"W": 1280, "H": 720, "mode": "asis", "ui_fps_cap": 20, "secs": 29.8, "ui_calls_per_s": 17.0, "distinct_frames_per_s": 8.8, "recog_frames_per_s": 1.5, "cpu_pct": 63.1, "temp": 64.27, "cam_fps": null, "n_render": 490, "render_ms_p95": 67.8, "build_ms_mean": 1.4, "render_ms_mean": 36.1}
+== wrapcache 640 480 cap20
+RESULT {"W": 640, "H": 480, "mode": "asis", "ui_fps_cap": 20, "secs": 26.4, "ui_calls_per_s": 19.1, "distinct_frames_per_s": 13.8, "recog_frames_per_s": 5.0, "cpu_pct": 58.8, "temp": 62.809, "cam_fps": null, "n_render": 490, "render_ms_p95": 44.9, "build_ms_mean": 1.2, "render_ms_mean": 31.6}
+== wrapcache 1280 720 cap15
+RESULT {"W": 1280, "H": 720, "mode": "asis", "ui_fps_cap": 15, "secs": 26.8, "ui_calls_per_s": 14.3, "distinct_frames_per_s": 9.7, "recog_frames_per_s": 1.8, "cpu_pct": 59.5, "temp": 62.809, "cam_fps": null, "n_render": 370, "render_ms_p95": 71.2, "build_ms_mean": 1.2, "render_ms_mean": 38.1}
+== wrapcache 640 480 cap15
+RESULT {"W": 640, "H": 480, "mode": "asis", "ui_fps_cap": 15, "secs": 25.4, "ui_calls_per_s": 15.0, "distinct_frames_per_s": 11.5, "recog_frames_per_s": 5.5, "cpu_pct": 56.2, "temp": 63.296, "cam_fps": null, "n_render": 370, "render_ms_p95": 47.0, "build_ms_mean": 0.8, "render_ms_mean": 34.0}
