@@ -1,0 +1,112 @@
+[
+ {
+  "file": "dir03_0.png",
+  "target_cw_deg": 90.0,
+  "state": "empty",
+  "ok": true,
+  "score": 0.472,
+  "margin": 0.274,
+  "pose": {
+   "theta_deg": 269.7081253945681,
+   "tx": 160.80521055665386,
+   "ty": 2.659075293502713,
+   "n_used": 0,
+   "residual_mm": 0.0,
+   "used": [
+    "tray_slot_template"
+   ],
+   "ok": true
+  },
+  "reason": "",
+  "brass_px": 1258,
+  "metal_px": 0
+ },
+ {
+  "file": "dir03_1.png",
+  "target_cw_deg": 90.0,
+  "state": "empty",
+  "ok": true,
+  "score": 0.465,
+  "margin": 0.271,
+  "pose": {
+   "theta_deg": 269.7081259992822,
+   "tx": 160.80522509748226,
+   "ty": 2.659017210019862,
+   "n_used": 0,
+   "residual_mm": 0.0,
+   "used": [
+    "tray_slot_template"
+   ],
+   "ok": true
+  },
+  "reason": "",
+  "brass_px": 1508,
+  "metal_px": 510
+ },
+ {
+  "file": "dir03_2.png",
+  "target_cw_deg": 90.0,
+  "state": "empty",
+  "ok": true,
+  "score": 0.475,
+  "margin": 0.279,
+  "pose": {
+   "theta_deg": 269.7081259992822,
+   "tx": 160.80522509748226,
+   "ty": 2.659017210019862,
+   "n_used": 0,
+   "residual_mm": 0.0,
+   "used": [
+    "tray_slot_template"
+   ],
+   "ok": true
+  },
+  "reason": "",
+  "brass_px": 1496,
+  "metal_px": 255
+ },
+ {
+  "file": "dir03_3.png",
+  "target_cw_deg": 90.0,
+  "state": "empty",
+  "ok": true,
+  "score": 0.457,
+  "margin": 0.254,
+  "pose": {
+   "theta_deg": 269.71060290109386,
+   "tx": 160.8060193313982,
+   "ty": 2.420240293757869,
+   "n_used": 0,
+   "residual_mm": 0.0,
+   "used": [
+    "tray_slot_template"
+   ],
+   "ok": true
+  },
+  "reason": "",
+  "brass_px": 1725,
+  "metal_px": 0
+ },
+ {
+  "file": "dir03_4.png",
+  "target_cw_deg": 90.0,
+  "state": "empty",
+  "ok": true,
+  "score": 0.479,
+  "margin": 0.283,
+  "pose": {
+   "theta_deg": 269.7081259992822,
+   "tx": 160.80522509748226,
+   "ty": 2.659017210019862,
+   "n_used": 0,
+   "residual_mm": 0.0,
+   "used": [
+    "tray_slot_template"
+   ],
+   "ok": true
+  },
+  "reason": "",
+  "brass_px": 1631,
+  "metal_px": 0
+ }
+]

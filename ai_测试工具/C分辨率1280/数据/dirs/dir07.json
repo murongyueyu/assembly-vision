@@ -1,0 +1,112 @@
+[
+ {
+  "target_cw_deg": 270.0,
+  "file": "dir07_0.png",
+  "state": "empty",
+  "ok": true,
+  "score": 0.478,
+  "margin": 0.322,
+  "pose": {
+   "theta_deg": 85.3164896654654,
+   "tx": 5.469150179277164,
+   "ty": 159.56665680491403,
+   "n_used": 0,
+   "residual_mm": 0.0,
+   "used": [
+    "tray_slot_template"
+   ],
+   "ok": true
+  },
+  "reason": "",
+  "brass_px": 2007,
+  "metal_px": 255
+ },
+ {
+  "target_cw_deg": 270.0,
+  "file": "dir07_1.png",
+  "state": "empty",
+  "ok": true,
+  "score": 0.475,
+  "margin": 0.315,
+  "pose": {
+   "theta_deg": 85.27192409437104,
+   "tx": 5.3811801912394195,
+   "ty": 159.634886153507,
+   "n_used": 0,
+   "residual_mm": 0.0,
+   "used": [
+    "tray_slot_template"
+   ],
+   "ok": true
+  },
+  "reason": "",
+  "brass_px": 1917,
+  "metal_px": 0
+ },
+ {
+  "target_cw_deg": 270.0,
+  "file": "dir07_2.png",
+  "state": "empty",
+  "ok": true,
+  "score": 0.465,
+  "margin": 0.311,
+  "pose": {
+   "theta_deg": 85.28822684497773,
+   "tx": 5.494573283838346,
+   "ty": 159.45295781610747,
+   "n_used": 0,
+   "residual_mm": 0.0,
+   "used": [
+    "tray_slot_template"
+   ],
+   "ok": true
+  },
+  "reason": "",
+  "brass_px": 2053,
+  "metal_px": 255
+ },
+ {
+  "target_cw_deg": 270.0,
+  "file": "dir07_3.png",
+  "state": "empty",
+  "ok": true,
+  "score": 0.47,
+  "margin": 0.32,
+  "pose": {
+   "theta_deg": 85.2740015171111,
+   "tx": 5.4405121044434726,
+   "ty": 159.4435124866026,
+   "n_used": 0,
+   "residual_mm": 0.0,
+   "used": [
+    "tray_slot_template"
+   ],
+   "ok": true
+  },
+  "reason": "",
+  "brass_px": 1853,
+  "metal_px": 255
+ },
+ {
+  "target_cw_deg": 270.0,
+  "file": "dir07_4.png",
+  "state": "empty",
+  "ok": true,
+  "score": 0.481,
+  "margin": 0.331,
+  "pose": {
+   "theta_deg": 85.27267457581465,
+   "tx": 5.424448488920042,
+   "ty": 159.56776958165156,
+   "n_used": 0,
+   "residual_mm": 0.0,
+   "used": [
+    "tray_slot_template"
+   ],
+   "ok": true
+  },
+  "reason": "",
+  "brass_px": 1695,
+  "metal_px": 1020
+ }
+]

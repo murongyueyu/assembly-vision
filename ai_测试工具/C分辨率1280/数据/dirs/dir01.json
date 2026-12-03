@@ -1,0 +1,107 @@
+[
+ {
+  "file": "dir01_0.png",
+  "state": "empty",
+  "ok": true,
+  "score": 0.665,
+  "margin": 0.515,
+  "pose": {
+   "theta_deg": 0.4098566014728817,
+   "tx": -1.2904599080146373,
+   "ty": 0.2795551193096081,
+   "n_used": 0,
+   "residual_mm": 0.0,
+   "used": [
+    "tray_slot_template"
+   ],
+   "ok": true
+  },
+  "reason": "",
+  "brass_px": 2524,
+  "metal_px": 0
+ },
+ {
+  "file": "dir01_1.png",
+  "state": "empty",
+  "ok": true,
+  "score": 0.759,
+  "margin": 0.608,
+  "pose": {
+   "theta_deg": 0.13870362996633645,
+   "tx": -0.13848366096192466,
+   "ty": 0.08101744534775979,
+   "n_used": 0,
+   "residual_mm": 0.0,
+   "used": [
+    "tray_slot_template"
+   ],
+   "ok": true
+  },
+  "reason": "",
+  "brass_px": 2113,
+  "metal_px": 510
+ },
+ {
+  "file": "dir01_2.png",
+  "state": "empty",
+  "ok": true,
+  "score": 0.668,
+  "margin": 0.519,
+  "pose": {
+   "theta_deg": 0.4124959181432928,
+   "tx": -1.3013896093383046,
+   "ty": 0.29427707424017013,
+   "n_used": 0,
+   "residual_mm": 0.0,
+   "used": [
+    "tray_slot_template"
+   ],
+   "ok": true
+  },
+  "reason": "",
+  "brass_px": 1886,
+  "metal_px": 0
+ },
+ {
+  "file": "dir01_3.png",
+  "state": "empty",
+  "ok": true,
+  "score": 0.773,
+  "margin": 0.605,
+  "pose": {
+   "theta_deg": 0.23216317603717584,
+   "tx": -0.29680772383349696,
+   "ty": 0.25082360342953336,
+   "n_used": 0,
+   "residual_mm": 0.0,
+   "used": [
+    "tray_slot_template"
+   ],
+   "ok": true
+  },
+  "reason": "",
+  "brass_px": 1789,
+  "metal_px": 255
+ },
+ {
+  "file": "dir01_4.png",
+  "state": "empty",
+  "ok": true,
+  "score": 0.669,
+  "margin": 0.512,
+  "pose": {
+   "theta_deg": 0.4124959181432928,
+   "tx": -1.3013896093383046,
+   "ty": 0.29427707424017013,
+   "n_used": 0,
+   "residual_mm": 0.0,
+   "used": [
+    "tray_slot_template"
+   ],
+   "ok": true
+  },
+  "reason": "",
+  "brass_px": 2252,
+  "metal_px": 0
+ }
+]

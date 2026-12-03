@@ -37,12 +37,16 @@ obs = TrayObserver.from_file(wp, cal, OBS_YAML)
 H = np.asarray(cal.get('tray_map.homography'), float)
 CORN = np.float64([[0, 0], [160, 0], [160, 160], [0, 160]]); CEN = np.float64([80, 80])
 SLOTS = obs.settings['geometry_binding']['slots']
+ENAMES = {'slot_base': 'BASE', 'slot_cap': 'CAP', 'slot_column': 'COLUMN', 'slot_wheel': 'WHEEL'}
 NAMES = {'slot_base': '底座', 'slot_cap': '顶盖', 'slot_column': '立柱', 'slot_wheel': '轮盘'}
 COLORS = {'slot_base': (0, 165, 255), 'slot_cap': (255, 0, 255), 'slot_column': (0, 255, 0), 'slot_wheel': (255, 255, 0)}   # BGR
 FONT = None
 for f in ('/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc', 'C:/Windows/Fonts/msyh.ttc', 'C:/Windows/Fonts/simhei.ttf'):
     if os.path.exists(f): FONT = f; break
-def font(sz): return ImageFont.truetype(FONT, sz) if FONT else ImageFont.load_default()
+_FC = {}
+def font(sz):                                        # ★ 缓存：每帧重载 10MB 的 ttc 会拖到 1~2 帧/秒
+    if sz not in _FC: _FC[sz] = ImageFont.truetype(FONT, sz) if FONT else ImageFont.load_default()
+    return _FC[sz]
 
 def pose_cw(a_deg):                                   # 顺时针 a 度，绕料盘中心
     p = TrayPose(theta_deg=-float(a_deg), ok=True); t = CEN - p.R @ CEN; p.tx, p.ty = float(t[0]), float(t[1]); return p
@@ -60,27 +64,25 @@ def slot_polys(pose):
         out.append((s['id'], to_px(tf_mm(pose, poly)), to_px(tf_mm(pose, [c]))[0]))
     return out
 
-def draw(frame, target_pose, cur_pose, lines, bar=0.0, banner=None):
+def draw(frame, target_pose, cur_pose, lines, bar=0.0, banner=None, status=0):
+    """★ 不画任何文字：只有轮廓 + 顶部一条状态条。status 0=没认出(红) 1=认出但没对准(黄) 2=对准计时中(绿条按进度变长) 3=已采集(整条绿)"""
     img = frame.copy()
     cv2.polylines(img, [np.int32(to_px(tf_mm(target_pose, CORN)))], True, (255, 255, 0), 3, cv2.LINE_AA)      # 目标整盘：青
-    labels = []
     for sid, poly, ctr in slot_polys(target_pose):
-        cv2.polylines(img, [np.int32(poly)], True, COLORS[sid], 2, cv2.LINE_AA); labels.append((NAMES[sid], ctr, COLORS[sid]))
+        cv2.polylines(img, [np.int32(poly)], True, COLORS[sid], 2, cv2.LINE_AA)                              # 槽：四色，无文字
     if cur_pose is not None:
         cv2.polylines(img, [np.int32(to_px(tf_mm(cur_pose, CORN)))], True, (0, 255, 255), 2, cv2.LINE_AA)    # 当前认出：黄
-    cv2.rectangle(img, (0, 0), (img.shape[1], 118), (30, 30, 30), -1)
-    if bar > 0: cv2.rectangle(img, (20, 106), (20 + int(600 * min(1, bar)), 114), (0, 220, 0), -1)
-    pil = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB)); d = ImageDraw.Draw(pil)
-    for (txt, ctr, col) in labels:
-        d.text((ctr[0] - 22, ctr[1] - 14), txt, font=font(28), fill=(col[2], col[1], col[0]), stroke_width=2, stroke_fill=(0, 0, 0))
-    for i, (txt, col) in enumerate(lines): d.text((20, 6 + 34 * i), txt, font=font(28 if i == 0 else 24), fill=col)
-    if banner:
-        d.rectangle((0, 330, img.shape[1], 410), fill=(0, 120, 0)); d.text((60, 345), banner, font=font(44), fill=(255, 255, 255))
-    return cv2.cvtColor(np.asarray(pil), cv2.COLOR_RGB2BGR)
+    W = img.shape[1]
+    cv2.rectangle(img, (0, 0), (W, 26), (40, 40, 40), -1)
+    if status == 0: cv2.rectangle(img, (0, 0), (W, 26), (0, 0, 220), -1)
+    elif status == 1: cv2.rectangle(img, (0, 0), (W, 26), (0, 200, 255), -1)
+    elif status == 2: cv2.rectangle(img, (0, 0), (int(W * min(1, bar)), 26), (0, 220, 0), -1)
+    elif status == 3: cv2.rectangle(img, (0, 0), (W, 26), (0, 220, 0), -1); cv2.rectangle(img, (0, 26), (W, 52), (0, 220, 0), -1)
+    return cv2.resize(img, (800, 450), interpolation=cv2.INTER_AREA)
 
 if args.preview:
     base = cv2.imdecode(np.fromfile(args.image, np.uint8), 1)
-    out = draw(base, pose_cw(args.angle), None, [('第 2/8 方向：把空料盘顺时针转到 %d°（青色轮廓），手拿开' % args.angle, (255, 255, 255)), ('黄框=程序当前认出的料盘位置；对齐后保持不动 3 秒自动采集', (200, 200, 200))], bar=0.4)
+    out = draw(base, pose_cw(args.angle), None, [('Dir 2/8: rotate tray CLOCKWISE to %d deg (cyan)' % args.angle, (255, 255, 255)), ('yellow = detected tray', (200, 200, 200))], bar=0.4)
     cv2.imencode('.png', out)[1].tofile(args.preview); print('preview ->', args.preview); sys.exit(0)
 
 from assemvision.sources.factory import make_source
@@ -89,7 +91,7 @@ cam = load_config('config/camera_1280_trial.yaml'); src = make_source(cam); src.
 for _ in range(15): src.read(want_full=False)
 os.makedirs(args.out, exist_ok=True)
 
-state = dict(frame=None, idx=-1, res=None, stop=False)
+state = dict(frame=None, idx=-1, res=None, stop=False, nobs=0)
 lock = threading.Lock()
 def observe_img(img):
     sg = seg.segment(img, scale=1., mm_per_px=obs.tray.mm_per_px())
@@ -103,13 +105,24 @@ def worker():
         last = i
         o, _ = observe_img(f); p = o['pose']
         pose = TrayPose(theta_deg=p['theta_deg'], tx=p['tx'], ty=p['ty'], ok=True) if (o['orientation_ok'] and p) else None
-        with lock: state['res'] = dict(t=time.time(), idx=i, ok=bool(o['orientation_ok'] and o['state'] == 'empty'), state=o['state'], score=o['score'], pose=pose, reason=o['reason'])
+        with lock: state['nobs'] += 1; state['res'] = dict(t=time.time(), idx=i, ok=bool(o['orientation_ok'] and o['state'] == 'empty'), state=o['state'], score=o['score'], pose=pose, reason=o['reason'])
 threading.Thread(target=worker, daemon=True).start()
 
 targets = [(args.start + k, float(a)) for k, a in enumerate(args.angles.split(','))]
 total = args.start + len(targets) - 1
-WIN = 'tray guide'; cv2.namedWindow(WIN, cv2.WINDOW_NORMAL); cv2.resizeWindow(WIN, 1280, 720)
+# ★ 显示放独立线程：窗口(Qt/Xwayland+远程桌面截屏)一旦在 Pi 上阻塞，识别与自动采集照常运行，不再被它拖死
+_disp = dict(img=None, seq=0); _dlock = threading.Lock()
+def set_img(img):
+    with _dlock: _disp['img'] = img; _disp['seq'] += 1
+def disp_loop():
+    WIN = 'tray guide'; cv2.namedWindow(WIN, cv2.WINDOW_NORMAL); cv2.resizeWindow(WIN, 800, 450); last = -1
+    while not state['stop']:
+        with _dlock: img, seq = _disp['img'], _disp['seq']
+        if img is not None and seq != last: cv2.imshow(WIN, img); last = seq
+        cv2.waitKey(40)
+threading.Thread(target=disp_loop, daemon=True).start()
 summary = []
+_n = [0, time.time(), 0.0]
 def capture(no, a):
     rows = []
     for k in range(5):
@@ -139,26 +152,27 @@ for no, a in targets:
             last_pose = cur
         else: hold_since = None; last_pose = None
         prog = 0.0 if hold_since is None else (time.time() - hold_since) / args.hold
-        if err is None: hint = '没认出空盘（手/零件在料盘上？或还没转到位）'
-        elif not r['ok']: hint = '认到料盘，但判定不是干净的空盘：%s' % (r['reason'] or r['state'])
-        elif err >= args.tol_mm: hint = '位置/朝向还差 %.0f mm，继续对准青色轮廓' % err
-        else: hint = '到位！手拿开，保持不动…'
-        lines = [('第 %d/%d 方向：把空料盘【顺时针】转到 %d°（青色轮廓；槽已标名字），手拿开' % (no, total, a), (255, 255, 255)),
-                 ('黄框=程序当前认出的料盘位置；两框重合并保持不动 %.0f 秒自动采集。按键 q退出 n跳过 s立即采' % args.hold, (200, 200, 200)),
+        if err is None: hint = 'tray not recognized (hand on tray? not in place yet?)'
+        elif not r['ok']: hint = 'tray seen but not clean-empty: %s' % r['state']
+        elif err >= args.tol_mm: hint = 'off by %.0f mm - match the cyan outline (need < %.0f)' % (err, args.tol_mm)
+        else: hint = 'IN PLACE - hands off, keep still'
+        lines = [('Dir %d/%d: rotate tray CLOCKWISE to %d deg (cyan), hands off' % (no, total, a), (255, 255, 255)),
+                 ('yellow = detected tray; overlap & keep still %.0fs = auto capture.  q quit  n skip  s capture now' % args.hold, (200, 200, 200)),
                  (hint, (120, 255, 120) if good else (120, 200, 255))]
-        cv2.imshow(WIN, draw(frame, tp, cur, lines, bar=prog))
-        k = cv2.waitKey(1) & 0xFF
-        if k == ord('q'): state['stop'] = True; summary.append('quit'); done = skip = True; no = -1
-        elif k == ord('n'): skip = True
-        elif k == ord('s') or (hold_since is not None and time.time() - hold_since >= args.hold): done = True
+        # ★ 显示限频 ~8fps：Pi 的 vc4 显卡 swiotlb 缓冲区被高频整窗刷新+远程桌面截屏撑满，会让 imshow 永久阻塞（内核日志 swiotlb buffer is full）
+        if time.time() - _n[2] > 0.125:
+            _n[2] = time.time(); set_img(draw(frame, tp, cur, lines, bar=prog, status=(2 if good else (1 if err is not None else 0))))
+        _n[0] += 1
+        if time.time() - _n[1] > 3: print('UI %.1f fps | 观察 %.1f/s | err=%s good=%s hold=%.1f' % (_n[0] / (time.time() - _n[1]), state['nobs'] / (time.time() - _n[1]), None if err is None else round(err, 1), good, prog), flush=True); _n[0] = 0; state['nobs'] = 0; _n[1] = time.time()
+        if hold_since is not None and time.time() - hold_since >= args.hold: done = True
     if no == -1: break
     if done:
-        cv2.imshow(WIN, draw(frame, tp, cur, [('正在采集 5 帧…请勿动', (255, 255, 255))], bar=1.0)); cv2.waitKey(1)
+        set_img(draw(frame, tp, cur, [], bar=1.0, status=2))
         rows = capture(no, a); summary.append(dict(dir=no, target_cw_deg=a, ok_frames=sum(1 for x in rows if x['ok'] and x['state'] == 'empty')))
         t0 = time.time()
         while time.time() - t0 < 1.5:
             f = src.read(want_full=False)
-            if f is not None: cv2.imshow(WIN, draw(f.left, tp, None, [('已采集 dir%02d ✓ 下一个朝向…' % no, (255, 255, 255))], banner='已采集 ✓  %d° 完成' % a)); cv2.waitKey(1)
+            if f is not None: set_img(draw(f.left, tp, None, [], status=3)); time.sleep(0.1)
     else: summary.append(dict(dir=no, target_cw_deg=a, skipped=True))
 json.dump(summary, open(args.out + '/guided_summary.json', 'w'), ensure_ascii=False, indent=1); print('SUMMARY', json.dumps(summary, ensure_ascii=False), flush=True)
-state['stop'] = True; src.close(); cv2.destroyAllWindows(); os._exit(0)
+state['stop'] = True; src.close(); os._exit(0)

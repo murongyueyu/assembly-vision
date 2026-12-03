@@ -1,0 +1,112 @@
+[
+ {
+  "file": "dir02_0.png",
+  "target_cw_deg": 45.0,
+  "state": "empty",
+  "ok": true,
+  "score": 0.502,
+  "margin": 0.383,
+  "pose": {
+   "theta_deg": 313.8442938582284,
+   "tx": 78.43702562059606,
+   "ty": -32.85191641971941,
+   "n_used": 0,
+   "residual_mm": 0.0,
+   "used": [
+    "tray_slot_template"
+   ],
+   "ok": true
+  },
+  "reason": "",
+  "brass_px": 9003285,
+  "metal_px": 1892865
+ },
+ {
+  "file": "dir02_1.png",
+  "target_cw_deg": 45.0,
+  "state": "empty",
+  "ok": true,
+  "score": 0.47,
+  "margin": 0.349,
+  "pose": {
+   "theta_deg": 313.6207321393812,
+   "tx": 78.68437508153806,
+   "ty": -32.006843802350915,
+   "n_used": 0,
+   "residual_mm": 0.0,
+   "used": [
+    "tray_slot_template"
+   ],
+   "ok": true
+  },
+  "reason": "",
+  "brass_px": 9038220,
+  "metal_px": 1889040
+ },
+ {
+  "file": "dir02_2.png",
+  "target_cw_deg": 45.0,
+  "state": "empty",
+  "ok": true,
+  "score": 0.486,
+  "margin": 0.366,
+  "pose": {
+   "theta_deg": 313.64581751883213,
+   "tx": 79.1775416716726,
+   "ty": -32.78835392569782,
+   "n_used": 0,
+   "residual_mm": 0.0,
+   "used": [
+    "tray_slot_template"
+   ],
+   "ok": true
+  },
+  "reason": "",
+  "brass_px": 9053775,
+  "metal_px": 1891335
+ },
+ {
+  "file": "dir02_3.png",
+  "target_cw_deg": 45.0,
+  "state": "empty",
+  "ok": true,
+  "score": 0.503,
+  "margin": 0.389,
+  "pose": {
+   "theta_deg": 313.79468647413347,
+   "tx": 78.64371387887252,
+   "ty": -32.794724008784236,
+   "n_used": 0,
+   "residual_mm": 0.0,
+   "used": [
+    "tray_slot_template"
+   ],
+   "ok": true
+  },
+  "reason": "",
+  "brass_px": 9060150,
+  "metal_px": 1894395
+ },
+ {
+  "file": "dir02_4.png",
+  "target_cw_deg": 45.0,
+  "state": "empty",
+  "ok": true,
+  "score": 0.499,
+  "margin": 0.373,
+  "pose": {
+   "theta_deg": 313.7756892586244,
+   "tx": 78.58092679925088,
+   "ty": -32.36056969986017,
+   "n_used": 0,
+   "residual_mm": 0.0,
+   "used": [
+    "tray_slot_template"
+   ],
+   "ok": true
+  },
+  "reason": "",
+  "brass_px": 9015015,
+  "metal_px": 1891845
+ }
+]

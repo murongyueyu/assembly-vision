@@ -1,0 +1,62 @@
+[
+ {
+  "target_cw_deg": 225.0,
+  "file": "dir06_0.png",
+  "state": "unknown",
+  "ok": false,
+  "score": 0.394,
+  "margin": 0.226,
+  "pose": null,
+  "reason": "槽形匹配不足或四个方向无法可靠区分",
+  "brass_px": 2005,
+  "metal_px": 255
+ },
+ {
+  "target_cw_deg": 225.0,
+  "file": "dir06_1.png",
+  "state": "unknown",
+  "ok": false,
+  "score": 0.389,
+  "margin": 0.23,
+  "pose": null,
+  "reason": "槽形匹配不足或四个方向无法可靠区分",
+  "brass_px": 2084,
+  "metal_px": 510
+ },
+ {
+  "target_cw_deg": 225.0,
+  "file": "dir06_2.png",
+  "state": "unknown",
+  "ok": false,
+  "score": 0.393,
+  "margin": 0.228,
+  "pose": null,
+  "reason": "槽形匹配不足或四个方向无法可靠区分",
+  "brass_px": 1878,
+  "metal_px": 0
+ },
+ {
+  "target_cw_deg": 225.0,
+  "file": "dir06_3.png",
+  "state": "unknown",
+  "ok": false,
+  "score": 0.388,
+  "margin": 0.233,
+  "pose": null,
+  "reason": "槽形匹配不足或四个方向无法可靠区分",
+  "brass_px": 1958,
+  "metal_px": 510
+ },
+ {
+  "target_cw_deg": 225.0,
+  "file": "dir06_4.png",
+  "state": "unknown",
+  "ok": false,
+  "score": 0.383,
+  "margin": 0.213,
+  "pose": null,
+  "reason": "槽形匹配不足或四个方向无法可靠区分",
+  "brass_px": 1910,
+  "metal_px": 0
+ }
+]
