@@ -366,6 +366,7 @@ AUTO_CAP_DEFAULTS = dict(
     cap_interior_edge_weight=30.0,  # 圆内部边缘密度惩罚：顶盖内部光滑，轮辐交叉处不光滑
     cap_min_edge_points=30, cap_min_sectors=6, cap_min_axis_ratio=0.55,
     cap_max_center_shift=0.5,    # 椭圆中心与Hough圆心偏差上限（×Hough半径）
+    cap_target_fraction=0.5,     # 测区半径 = 该比例×顶盖椭圆短半轴；小一点对圆心偏几px不敏感（避开侧壁）
     handle_open_fraction=0.45,   # 去把手：开运算核直径 = 该比例×装配体等效半径
     high_fraction=0.6,           # 二次定位：只保留高度 ≥ 该比例×P90 的零件像素（去掉贴桌的底座圆盘）
     hub_fraction=0.20,           # 顶盖测区半径 = 该比例 × 装配体等效半径
@@ -682,7 +683,7 @@ def measure_cap_auto(xyz, part_mask, green_mask=None, exclude_mask=None, params=
         cx2, cy2 = cap_override["center"]
         out.update(cap_ellipse=dict(axes=cap_override["axes"], angle=cap_override.get("angle", 0.0)),
                    locate_method="cap_ellipse_stable")
-        hub_r = max(p["min_hub_radius_px"], 0.5 * cap_override["axes"][1])
+        hub_r = max(p["min_hub_radius_px"], p["cap_target_fraction"] * cap_override["axes"][1])
     elif bgr is not None:
         # ★ 正式路径：在彩色图里找顶盖椭圆，用椭圆中心（焦点中点）。找不到 = 未知。
         ell = locate_cap_ellipse(bgr, seed_c, seed_r, p)
@@ -693,7 +694,7 @@ def measure_cap_auto(xyz, part_mask, green_mask=None, exclude_mask=None, params=
         out.update(cap_ellipse=dict(axes=ell["axes"], angle=ell["angle"],
                                     edge_points=ell["edge_points"], sectors=ell["sectors"]),
                    locate_method="cap_ellipse")
-        hub_r = max(p["min_hub_radius_px"], 0.5 * ell["axes"][1])
+        hub_r = max(p["min_hub_radius_px"], p["cap_target_fraction"] * ell["axes"][1])
     else:
         # 仅无彩色图的纯数组测试用：轮圈几何近似，不得用于现场。
         rim = locate_rim_center(loc2["part_mask"], loc2["radius_px"], p)

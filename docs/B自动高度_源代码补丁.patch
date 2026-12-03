@@ -1,5 +1,5 @@
 --- a/assemvision/pipeline.py	2026-12-03 16:36:27.241498700 +0800
-+++ b/assemvision/pipeline.py	2026-12-03 16:44:55.460896300 +0800
++++ b/assemvision/pipeline.py	2026-12-03 17:10:04.340914800 +0800
 @@ -590,8 +590,13 @@
          self._auto_height_tick(frame, seg, stamp, generation, done)
  
@@ -42,7 +42,7 @@
                                       message='连续3次未通过：请检查后按 R 复位',
                                       ok=False, stage=stage['label'], color='warn')
              return
-@@ -621,8 +624,7 @@
+@@ -621,10 +624,10 @@
          if (not force and (not self.sequence.started or done != int(stage['at_step'])
                             or result.get('ok') or self.c_error)) or self.c_error:
              self._auto_height_armed = None
@@ -51,8 +51,11 @@
 +            self._auto_height_gate.reset()
              self._auto_height_retry = 0
              self._auto_height_blocked = False
++            self._auto_cap_draw = None
              return
-@@ -632,93 +634,102 @@
+         now = time.monotonic()
+         if self._auto_height_armed is None:
+@@ -632,93 +635,110 @@
          remaining = float(cfg['arm_delay_seconds']) - (now - self._auto_height_armed)
          if remaining > 0:
              with self.sh.lock:
@@ -87,11 +90,10 @@
 -                                     hold=float(cfg['hold_seconds']),
 -                                     message='请把手完全移出画面，再保持 %.1f 秒' % float(cfg['hold_seconds']),
 -                                     ok=False, stage=stage['label'], color='warn')
--            return
 +        if getattr(seg, 'glove_mask', None) is not None and seg.glove_mask.shape[:2] == frame.left.shape[:2]:
 +            glove_px = int(np.count_nonzero(seg.glove_mask))
 +        if self._auto_height_busy:
-+            return
+             return
 +        gate = self._auto_height_gate.update(part, glove_px, now,
 +                                             gray=cv2.cvtColor(frame.left, cv2.COLOR_BGR2GRAY))
 +        zone = default_zone
@@ -202,6 +204,14 @@
 +                    self.integration.reason = '待测：深度请求超时或流程已复位'
 +                return
 +            frame, captured_at = last
++            if measured.get('center_px') and measured.get('cap_ellipse'):
++                # ★ 测完在画面上画出顶盖椭圆和圆心，供操作者确认定位对不对（保留20秒）
++                ell = measured['cap_ellipse']
++                with self.sh.lock:
++                    self._auto_cap_draw = dict(center=list(measured['center_px']),
++                                               axes=list(ell['axes']), angle=float(ell.get('angle', 0.0)),
++                                               ok=bool(measured.get('ok')), until=time.monotonic() + 20.0,
++                                               generation=generation)
 +            print('[auto-height] 测量 ok=%s height=%s center=%s frames=%s/%s reason=%s' % (
 +                measured.get('ok'), measured.get('height_mm'), measured.get('center_px'),
 +                measured.get('frames_valid'), measured.get('frames_used'), measured.get('reason')), flush=True)
@@ -225,7 +235,7 @@
                  self.integration.workflow.update(len(self.sequence.done),
                                                   self.sequence.started,
                                                   self.integration.results, self._e_generation,
-@@ -738,18 +749,17 @@
+@@ -738,18 +758,17 @@
                          message = '不合格 %.2f mm，请移开后重放（第 %d/3 次）' % (
                              value, self._auto_height_retry)
                      else:
@@ -251,6 +261,25 @@
  
      def _auto_length_tick(self, frame, seg, stamp, generation, done):
          """单窗口自动长度检测：主界面画框 + 进度，进框短稳即测。"""
+@@ -968,6 +987,18 @@
+             if self.integration is not None:
+                 self.integration.decorate(st, started)
+                 st.auto = self._auto_snapshot()
++                draw = getattr(self, '_auto_cap_draw', None)
++                if draw and time.monotonic() < draw['until'] and draw['generation'] == self._e_generation:
++                    cx, cy = draw['center']
++                    a, b = draw['axes']                       # 椭圆半轴（像素）
++                    ring = cv2.ellipse2Poly((int(round(cx)), int(round(cy))), (int(round(a)), int(round(b))),
++                                            int(round(draw['angle'])), 0, 360, 12)
++                    # 白色粗线：绿垫上绿色线看不清；测量不通过时用WARN区分
++                    color = IDLE if draw['ok'] else WARN
++                    st.polygons.append((ring.reshape(-1, 1, 2), color, 3))      # 顶盖椭圆轮廓
++                    r = 5                                                       # 圆心：小菱形
++                    st.polygons.append((np.array([[cx, cy - r], [cx + r, cy], [cx, cy + r], [cx - r, cy]],
++                                                 np.int32).reshape(-1, 1, 2), color, 3))
+                 if st.workflow is not None and (self.c_error or not result.valid):
+                     st.workflow['fault'] = True
+                     st.workflow['complete'] = False
 --- a/assemvision/integration.py	2026-12-03 11:39:39.418340000 +0800
 +++ b/assemvision/integration.py	2026-12-03 16:38:41.303755700 +0800
 @@ -265,6 +265,39 @@
