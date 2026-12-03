@@ -1,0 +1,14 @@
+{
+ "640x480": {
+  "segment_ms_median": 55.2,
+  "basic_hsv_morph_ms": 4.0
+ },
+ "1280x720": {
+  "segment_ms_median": 220.2,
+  "basic_hsv_morph_ms": 12.4
+ },
+ "1920x1080": {
+  "segment_ms_median": 690.1,
+  "basic_hsv_morph_ms": 28.3
+ }
+}

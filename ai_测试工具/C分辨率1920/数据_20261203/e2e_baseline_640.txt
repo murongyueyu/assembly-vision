@@ -1,0 +1,6 @@
+主程序端到端(e2e_fps.py，Pi，集成配置pi_ui6，640x480，当前画面=绿垫+底座圆盘，无黑料盘，25s采样)：
+RESULT processed_fps=8.32 (208帧/25s) CPU=58.3% 温度58.9C build_ui_ms=0.62 原因="C无盘、方向拒识…最大深色块太小"(快速拒识路径)
+注：画面无料盘，C观察走早退路径；有盘时更慢(DEPLOY_PI.md旧记录9.65fps)。
+1280x720 / 1920x1080(三种scale)：主程序在开流前被拦，见 e2e_results.txt：
+ 1280x720 -> ValueError 'D内参分辨率与C模板不一致，禁止外推'
+ 1920x1080 -> 集成配置开原生深度，深度流与彩色同宽高(d435.py enable_stream(depth,w,h))，1920x1080 z16 不存在 -> Couldn't resolve requests

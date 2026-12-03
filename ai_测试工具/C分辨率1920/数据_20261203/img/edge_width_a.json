@@ -1,0 +1,68 @@
+{
+ "640x480_mean10": {
+  "disc_r_px": 32.65,
+  "mm_per_px": 0.7504,
+  "n_angles": 160,
+  "width_px_med": 8.0,
+  "width_px_iqr": [
+   7.5,
+   9.0
+  ],
+  "width_mm_med": 6.003
+ },
+ "640x480_last": {
+  "disc_r_px": 32.63,
+  "mm_per_px": 0.7509,
+  "n_angles": 156,
+  "width_px_med": 8.0,
+  "width_px_iqr": [
+   7.5,
+   8.75
+  ],
+  "width_mm_med": 6.008
+ },
+ "1280x720_mean10": {
+  "disc_r_px": 49.08,
+  "mm_per_px": 0.4992,
+  "n_angles": 160,
+  "width_px_med": 11.75,
+  "width_px_iqr": [
+   11.19,
+   12.75
+  ],
+  "width_mm_med": 5.866
+ },
+ "1280x720_last": {
+  "disc_r_px": 49.06,
+  "mm_per_px": 0.4994,
+  "n_angles": 165,
+  "width_px_med": 12.0,
+  "width_px_iqr": [
+   11.5,
+   13.0
+  ],
+  "width_mm_med": 5.993
+ },
+ "1920x1080_mean10": {
+  "disc_r_px": 73.82,
+  "mm_per_px": 0.3319,
+  "n_angles": 159,
+  "width_px_med": 17.5,
+  "width_px_iqr": [
+   16.75,
+   19.0
+  ],
+  "width_mm_med": 5.808
+ },
+ "1920x1080_last": {
+  "disc_r_px": 73.73,
+  "mm_per_px": 0.3323,
+  "n_angles": 163,
+  "width_px_med": 17.75,
+  "width_px_iqr": [
+   17.0,
+   19.25
+  ],
+  "width_mm_med": 5.898
+ }
+}

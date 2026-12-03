@@ -1,0 +1,305 @@
+[
+ {
+  "mode": "color640x480",
+  "usb": "3.2",
+  "frames": 360,
+  "secs": 12.01,
+  "fps": 29.98,
+  "timeouts": 0,
+  "sdk_frame_gaps": 0,
+  "cpu_pct": 2.3,
+  "temp_start": 44.303,
+  "temp_end": 44.303,
+  "throttled": "throttled=0x0",
+  "color_shape": [
+   480,
+   640,
+   3
+  ],
+  "depth_shape_after": null,
+  "proc_ms_mean": 0.12,
+  "proc_ms_p95": 0.17,
+  "interval_ms_p95": 33.5,
+  "interval_ms_max": 35.6,
+  "color_intr": {
+   "w": 640,
+   "h": 480,
+   "fx": 603.8247680664062,
+   "fy": 602.4337158203125,
+   "ppx": 325.0372314453125,
+   "ppy": 254.80599975585938
+  }
+ },
+ {
+  "mode": "color1280x720",
+  "usb": "3.2",
+  "frames": 360,
+  "secs": 12.01,
+  "fps": 29.98,
+  "timeouts": 0,
+  "sdk_frame_gaps": 0,
+  "cpu_pct": 5.2,
+  "temp_start": 45.277,
+  "temp_end": 44.79,
+  "throttled": "throttled=0x0",
+  "color_shape": [
+   720,
+   1280,
+   3
+  ],
+  "depth_shape_after": null,
+  "proc_ms_mean": 0.12,
+  "proc_ms_p95": 0.16,
+  "interval_ms_p95": 33.4,
+  "interval_ms_max": 37.6,
+  "color_intr": {
+   "w": 1280,
+   "h": 720,
+   "fx": 905.7371826171875,
+   "fy": 903.6505737304688,
+   "ppx": 647.5558471679688,
+   "ppy": 382.208984375
+  }
+ },
+ {
+  "mode": "color1920x1080",
+  "usb": "3.2",
+  "frames": 360,
+  "secs": 12.01,
+  "fps": 29.97,
+  "timeouts": 0,
+  "sdk_frame_gaps": 0,
+  "cpu_pct": 10.1,
+  "temp_start": 44.79,
+  "temp_end": 47.225,
+  "throttled": "throttled=0x0",
+  "color_shape": [
+   1080,
+   1920,
+   3
+  ],
+  "depth_shape_after": null,
+  "proc_ms_mean": 0.11,
+  "proc_ms_p95": 0.14,
+  "interval_ms_p95": 33.5,
+  "interval_ms_max": 40.7,
+  "color_intr": {
+   "w": 1920,
+   "h": 1080,
+   "fx": 1358.605712890625,
+   "fy": 1355.475830078125,
+   "ppx": 971.333740234375,
+   "ppy": 573.3134765625
+  }
+ },
+ {
+  "mode": "color640x480+depth640x480_aligned",
+  "usb": "3.2",
+  "frames": 221,
+  "secs": 12.03,
+  "fps": 18.38,
+  "timeouts": 0,
+  "sdk_frame_gaps": 139,
+  "cpu_pct": 11.7,
+  "temp_start": 45.764,
+  "temp_end": 48.199,
+  "throttled": "throttled=0x0",
+  "color_shape": [
+   480,
+   640,
+   3
+  ],
+  "depth_shape_after": [
+   480,
+   640
+  ],
+  "proc_ms_mean": 38.41,
+  "proc_ms_p95": 17.28,
+  "interval_ms_p95": 33.5,
+  "interval_ms_max": 38.8,
+  "color_intr": {
+   "w": 640,
+   "h": 480,
+   "fx": 603.8247680664062,
+   "fy": 602.4337158203125,
+   "ppx": 325.0372314453125,
+   "ppy": 254.80599975585938
+  },
+  "depth_native_intr": {
+   "w": 640,
+   "h": 480,
+   "fx": 386.6861877441406,
+   "fy": 386.6861877441406,
+   "ppx": 327.02764892578125,
+   "ppy": 243.83221435546875
+  }
+ },
+ {
+  "mode": "color1280x720+depth1280x720_aligned",
+  "usb": "3.2",
+  "frames": 218,
+  "secs": 12.01,
+  "fps": 18.15,
+  "timeouts": 0,
+  "sdk_frame_gaps": 140,
+  "cpu_pct": 37.6,
+  "temp_start": 47.712,
+  "temp_end": 52.095,
+  "throttled": "throttled=0x0",
+  "color_shape": [
+   720,
+   1280,
+   3
+  ],
+  "depth_shape_after": [
+   720,
+   1280
+  ],
+  "proc_ms_mean": 54.91,
+  "proc_ms_p95": 55.13,
+  "interval_ms_p95": 55.1,
+  "interval_ms_max": 62.8,
+  "color_intr": {
+   "w": 1280,
+   "h": 720,
+   "fx": 905.7371826171875,
+   "fy": 903.6505737304688,
+   "ppx": 647.5558471679688,
+   "ppy": 382.208984375
+  },
+  "depth_native_intr": {
+   "w": 1280,
+   "h": 720,
+   "fx": 644.4769897460938,
+   "fy": 644.4769897460938,
+   "ppx": 651.7127685546875,
+   "ppy": 366.38702392578125
+  }
+ },
+ {
+  "mode": "color1920x1080+depth1280x720_aligned",
+  "usb": "3.2",
+  "frames": 174,
+  "secs": 12.04,
+  "fps": 14.45,
+  "timeouts": 0,
+  "sdk_frame_gaps": 184,
+  "cpu_pct": 47.6,
+  "temp_start": 49.66,
+  "temp_end": 54.043,
+  "throttled": "throttled=0x0",
+  "color_shape": [
+   1080,
+   1920,
+   3
+  ],
+  "depth_shape_after": [
+   1080,
+   1920
+  ],
+  "proc_ms_mean": 68.95,
+  "proc_ms_p95": 70.03,
+  "interval_ms_p95": 70.1,
+  "interval_ms_max": 80.2,
+  "color_intr": {
+   "w": 1920,
+   "h": 1080,
+   "fx": 1358.605712890625,
+   "fy": 1355.475830078125,
+   "ppx": 971.333740234375,
+   "ppy": 573.3134765625
+  },
+  "depth_native_intr": {
+   "w": 1280,
+   "h": 720,
+   "fx": 644.4769897460938,
+   "fy": 644.4769897460938,
+   "ppx": 651.7127685546875,
+   "ppy": 366.38702392578125
+  }
+ },
+ {
+  "mode": "color1920x1080+depth848x480_aligned",
+  "usb": "3.2",
+  "frames": 309,
+  "secs": 12.03,
+  "fps": 25.68,
+  "timeouts": 0,
+  "sdk_frame_gaps": 51,
+  "cpu_pct": 43.2,
+  "temp_start": 52.095,
+  "temp_end": 55.017,
+  "throttled": "throttled=0x0",
+  "color_shape": [
+   1080,
+   1920,
+   3
+  ],
+  "depth_shape_after": [
+   1080,
+   1920
+  ],
+  "proc_ms_mean": 38.76,
+  "proc_ms_p95": 43.5,
+  "interval_ms_p95": 43.5,
+  "interval_ms_max": 59.1,
+  "color_intr": {
+   "w": 1920,
+   "h": 1080,
+   "fx": 1358.605712890625,
+   "fy": 1355.475830078125,
+   "ppx": 971.333740234375,
+   "ppy": 573.3134765625
+  },
+  "depth_native_intr": {
+   "w": 848,
+   "h": 480,
+   "fx": 426.96600341796875,
+   "fy": 426.96600341796875,
+   "ppx": 431.75970458984375,
+   "ppy": 244.2313995361328
+  }
+ },
+ {
+  "mode": "color1920x1080+depth1280x720_aligned",
+  "usb": "3.2",
+  "frames": 101,
+  "secs": 12.05,
+  "fps": 8.38,
+  "timeouts": 0,
+  "sdk_frame_gaps": 256,
+  "cpu_pct": 46.2,
+  "temp_start": 51.608,
+  "temp_end": 55.991,
+  "throttled": "throttled=0x0",
+  "color_shape": [
+   1080,
+   1920,
+   3
+  ],
+  "depth_shape_after": [
+   1080,
+   1920
+  ],
+  "proc_ms_mean": 118.92,
+  "proc_ms_p95": 124.28,
+  "interval_ms_p95": 119.2,
+  "interval_ms_max": 196.1,
+  "color_intr": {
+   "w": 1920,
+   "h": 1080,
+   "fx": 1358.605712890625,
+   "fy": 1355.475830078125,
+   "ppx": 971.333740234375,
+   "ppy": 573.3134765625
+  },
+  "depth_native_intr": {
+   "w": 1280,
+   "h": 720,
+   "fx": 644.4769897460938,
+   "fy": 644.4769897460938,
+   "ppx": 651.7127685546875,
+   "ppy": 366.38702392578125
+  }
+ }
+]

@@ -1,0 +1,12 @@
+Traceback (most recent call last):
+    raise ValueError('D内参分辨率与C模板不一致，禁止外推')
+ValueError: D内参分辨率与C模板不一致，禁止外推
+Traceback (most recent call last):
+    raise RuntimeError(
+RuntimeError: 打不开 D435（试了 3 次）。最后错误：开流失败（请求 1920x1080@30）：Couldn't resolve requests
+Traceback (most recent call last):
+    raise RuntimeError(
+RuntimeError: 打不开 D435（试了 3 次）。最后错误：开流失败（请求 1920x1080@30）：Couldn't resolve requests
+Traceback (most recent call last):
+    raise RuntimeError(
+RuntimeError: 打不开 D435（试了 3 次）。最后错误：开流失败（请求 1920x1080@30）：Couldn't resolve requests
