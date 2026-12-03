@@ -100,7 +100,7 @@ matching:
   - 0
   blur_kernel: 5
   blur_sigma: 1.0
-  occlusion_dilate_px: 7
+  occlusion_dilate_px: 31
   border_mm: 8.0
   translation_search_mm: 5.0
   min_visible_fraction: 0.4

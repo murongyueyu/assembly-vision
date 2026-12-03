@@ -1,0 +1,62 @@
+[
+ {
+  "state": "partial",
+  "score": 0.621,
+  "margin": 0.452,
+  "slots": {
+   "slot_base": "empty",
+   "slot_cap": "occupied",
+   "slot_wheel": "empty",
+   "slot_column": "empty"
+  },
+  "match_expected": true
+ },
+ {
+  "state": "partial",
+  "score": 0.64,
+  "margin": 0.482,
+  "slots": {
+   "slot_base": "empty",
+   "slot_cap": "occupied",
+   "slot_wheel": "empty",
+   "slot_column": "empty"
+  },
+  "match_expected": true
+ },
+ {
+  "state": "partial",
+  "score": 0.66,
+  "margin": 0.484,
+  "slots": {
+   "slot_base": "empty",
+   "slot_cap": "occupied",
+   "slot_wheel": "empty",
+   "slot_column": "empty"
+  },
+  "match_expected": true
+ },
+ {
+  "state": "partial",
+  "score": 0.672,
+  "margin": 0.504,
+  "slots": {
+   "slot_base": "empty",
+   "slot_cap": "occupied",
+   "slot_wheel": "empty",
+   "slot_column": "empty"
+  },
+  "match_expected": true
+ },
+ {
+  "state": "partial",
+  "score": 0.562,
+  "margin": 0.387,
+  "slots": {
+   "slot_base": "empty",
+   "slot_cap": "occupied",
+   "slot_wheel": "empty",
+   "slot_column": "empty"
+  },
+  "match_expected": true
+ }
+]
