@@ -124,7 +124,7 @@ $py = 'D:\miniconda\envs\yolov11\python.exe'
 
 **主程序（Pi，自动测高；`ASSEMBLY_HEIGHT_FORCE=1`测试开关直接触发，没有走完1/4～3/4）**：中央5次67.96～68.38；右上4次68.08～68.43；右下3次67.85～67.91；左上2次67.53～67.73；左下3次未知（修复后）。这是**测试开关下的自动测高**，不是完整六步流程验收；每次触发=15次深度请求+逐帧分割，约十几秒。
 
-**未做/边界**：不判紧固；不改fsm/events/A/C/D/E；不改`ui/*`、`app.py`、`auto_height.yaml`（文件仍被读取，但`target_zone/reference_rect`已不再使用）；高度合格范围沿用Pi现行65.500～71.500mm（用户选「实验期不判合格」，主程序试跑仍按Pi配置出ok/不合格显示）；可用区、位置修正启用、完整流程自动测高待后续。
+**未做/边界**：不判紧固；不改fsm/events/A/C/D/E；不改`ui/*`、`app.py`、`auto_height.yaml`（文件仍被读取，但`target_zone/reference_rect`已不再使用）；高度合格范围当时沿用Pi现行65.500～71.500mm（〔12-03后续：用户改为±1mm，Pi=卡尺68.06±1，见现状与交接〕）（用户选「实验期不判合格」，主程序试跑仍按Pi配置出ok/不合格显示）；可用区、位置修正启用、完整流程自动测高待后续。
 
 **Pi变更与回退**：`assemvision/pipeline.py`、`integration.py`、`core/depth.py`均有`.bak_20261203_autocap`备份（回退=把备份拷回原名）；新增`config/depth_auto_cap.yaml`、`tools/b_position_grid.py`、`tools/b_live_view.py`。本机补丁（相对Pi版）：`docs/B自动高度_源代码补丁.patch`；Pi哈希与补丁产物一致（pipeline cf24045f…8ee0、integration 63c4e826…71e0、depth ac3dcac6…e159、depth_auto_cap 61a48b87…58dc）。本机`pipeline.py`/`integration.py`落后于Pi，本轮未覆盖本机队友未提交改动。
 
