@@ -1,0 +1,12 @@
+== 640 480 asis 8
+RESULT {"W": 640, "H": 480, "mode": "asis", "ui_fps_cap": 8, "secs": 31.8, "ui_calls_per_s": 8.0, "distinct_frames_per_s": 5.8, "recog_frames_per_s": 5.7, "cpu_pct": 53.4, "temp": 54.53, "cam_fps": null}
+== 1280 720 asis 8
+RESULT {"W": 1280, "H": 720, "mode": "asis", "ui_fps_cap": 8, "secs": 31.8, "ui_calls_per_s": 8.0, "distinct_frames_per_s": 2.1, "recog_frames_per_s": 2.1, "cpu_pct": 52.7, "temp": 56.965, "cam_fps": null}
+== 1280 720 asis 30
+RESULT {"W": 1280, "H": 720, "mode": "asis", "ui_fps_cap": 30, "secs": 46.9, "ui_calls_per_s": 19.9, "distinct_frames_per_s": 1.0, "recog_frames_per_s": 1.1, "cpu_pct": 68.7, "temp": 62.809, "cam_fps": null}
+== 1280 720 live 8
+RESULT {"W": 1280, "H": 720, "mode": "live", "ui_fps_cap": 8, "secs": 31.9, "ui_calls_per_s": 8.0, "distinct_frames_per_s": 6.2, "recog_frames_per_s": 2.0, "cpu_pct": 58.2, "temp": 60.861, "cam_fps": null}
+== 1280 720 live 30
+RESULT {"W": 1280, "H": 720, "mode": "live", "ui_fps_cap": 30, "secs": 49.3, "ui_calls_per_s": 18.9, "distinct_frames_per_s": 5.6, "recog_frames_per_s": 1.0, "cpu_pct": 70.8, "temp": 64.757, "cam_fps": null}
+== 640 480 live 30
+RESULT {"W": 640, "H": 480, "mode": "live", "ui_fps_cap": 30, "secs": 46.5, "ui_calls_per_s": 20.1, "distinct_frames_per_s": 7.5, "recog_frames_per_s": 3.0, "cpu_pct": 66.9, "temp": 65.731, "cam_fps": null}

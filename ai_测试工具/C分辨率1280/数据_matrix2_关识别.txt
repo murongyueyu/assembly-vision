@@ -1,0 +1,4 @@
+== NO_RECOG 1280 720 live 30
+RESULT {"W": 1280, "H": 720, "mode": "live", "ui_fps_cap": 30, "secs": 31.5, "ui_calls_per_s": 23.6, "distinct_frames_per_s": 12.0, "recog_frames_per_s": 0.0, "cpu_pct": 60.2, "temp": 60.861, "cam_fps": null}
+== NO_RECOG 640 480 live 30
+RESULT {"W": 640, "H": 480, "mode": "live", "ui_fps_cap": 30, "secs": 29.9, "ui_calls_per_s": 24.9, "distinct_frames_per_s": 15.4, "recog_frames_per_s": 0.0, "cpu_pct": 51.8, "temp": 62.809, "cam_fps": null}
