@@ -922,3 +922,27 @@ class PartSettleGate:
         self.hold += min(dt, 0.5)
         state = "ready" if self.hold >= self.hold_s else "holding"
         return dict(state=state, hold_s=self.hold, center=self.center)
+
+
+# ── 精度验收口径（用户 2026-12-03 确定）：阶梯式，满足「任意一档」即通过 ─────────
+# 每档 = (误差上限mm, 至少占比)。极端值（最高/最低读数偏很远）不否决：
+# 例如即使读数跨 66～69.7mm，只要 ≥50% 的测量误差在 0.1mm 内就直接通过。
+# 「0.2～0.3mm 内 60%」取宽的 0.3mm。未知（无效）测量不计入误差统计，单独报告未知率。
+ACCURACY_TIERS = ((0.1, 0.50), (0.3, 0.60), (0.5, 0.70), (0.7, 0.80), (1.0, 1.00))
+
+
+def evaluate_accuracy_tiers(errors_mm, n_unknown=0, tiers=ACCURACY_TIERS):
+    """errors_mm：各次有效测量与真值之差（mm，可正可负）。返回各档占比与是否通过。"""
+    e = np.abs(np.asarray([x for x in errors_mm if x is not None and np.isfinite(x)], float))
+    if len(e) == 0:
+        return dict(n=0, n_unknown=int(n_unknown), passed=False, strictest_passed=None,
+                    tiers=[], reason="没有有效测量")
+    rows = []
+    for limit, need in tiers:
+        frac = float(np.mean(e <= limit + 1e-9))
+        rows.append(dict(limit_mm=limit, need=need, fraction=frac, passed=bool(frac >= need - 1e-9)))
+    passed = [r for r in rows if r["passed"]]
+    total = len(e) + int(n_unknown)
+    return dict(n=int(len(e)), n_unknown=int(n_unknown), unknown_rate=int(n_unknown) / max(1, total),
+                passed=bool(passed), tiers=rows,
+                strictest_passed=(passed[0]["limit_mm"] if passed else None))

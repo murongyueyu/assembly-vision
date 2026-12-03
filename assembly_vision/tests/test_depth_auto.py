@@ -160,6 +160,27 @@ def check_part_settle_gate_image_diff():
     assert g.update(part, 800, t + 0.6, gray(moved))["state"] == "hand"
 
 
+def check_accuracy_tiers():
+    """阶梯验收：满足任意一档即通过；极端值不否决；未知不计入误差但单独报告。"""
+    from assemvision.core.depth import evaluate_accuracy_tiers
+    # 一半以上在0.1mm内，另一半偏得很远（66~69.7）也直接通过
+    errs = [0.02, -0.05, 0.08, 0.1, 0.0, 1.6, -2.06, 1.64, 0.9, -1.2]
+    r = evaluate_accuracy_tiers(errs)
+    assert r["passed"] and r["strictest_passed"] == 0.1 and r["tiers"][0]["fraction"] == 0.5, r
+    # 70%在0.5内算通过；69%不通过
+    ok = evaluate_accuracy_tiers([0.4] * 7 + [0.9, 0.95, 0.99])
+    assert ok["passed"] and ok["strictest_passed"] == 0.5, ok
+    bad = evaluate_accuracy_tiers([0.4] * 6 + [0.9, 0.95, 0.99, 1.2])
+    assert not bad["passed"] and bad["strictest_passed"] is None, bad
+    # 80%在0.7内通过；100%在1mm内通过
+    assert evaluate_accuracy_tiers([0.6] * 8 + [1.4, 2.0])["strictest_passed"] == 0.7
+    assert evaluate_accuracy_tiers([0.9, -0.95, 0.8])["strictest_passed"] == 1.0
+    # 未知不计入误差，单独报告；全未知 → 不通过
+    u = evaluate_accuracy_tiers([0.05, 0.02], n_unknown=2)
+    assert u["passed"] and abs(u["unknown_rate"] - 0.5) < 1e-9, u
+    assert evaluate_accuracy_tiers([], n_unknown=3)["passed"] is False
+
+
 def check_hole_is_unknown():
     xyz, part, green = scene()
     xyz[235:246, 315:326] = np.nan                    # 顶盖反光空洞（顶盖半径9px）
@@ -245,7 +266,7 @@ def check_position_correction():
 
 
 def main():
-    for fn in (check_height_position_independent, check_base_disc_does_not_bias_hub, check_cap_ellipse_center, check_cap_tracker_stable_and_moving, check_part_settle_gate, check_part_settle_gate_image_diff,
+    for fn in (check_height_position_independent, check_base_disc_does_not_bias_hub, check_cap_ellipse_center, check_cap_tracker_stable_and_moving, check_part_settle_gate, check_part_settle_gate_image_diff, check_accuracy_tiers,
                check_hole_is_unknown,
                check_ring_not_surrounding, check_no_or_multiple_parts,
                check_outliers_and_residual, check_ring_and_plane_functions,
