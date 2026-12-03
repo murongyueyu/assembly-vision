@@ -39,6 +39,9 @@ def get():
         item = getattr(pipe, '_c_input', None)
         if item is not None and item[0].left is not None:
             st.frame = item[0].left; idx = item[0].index
+    if MODE != 'live':
+        item = getattr(pipe, '_c_input', None)
+        if item is not None and st.frame is item[0].left: idx = item[0].index   # 真补丁：界面拿到的是相机最新帧
     calls.append(time.time()); ids.append(idx); return st
 r = make_renderer('opencv', window='disp', fullscreen=False, display=(1024, 768), panel_ratio=float(wp.get('ui.panel_ratio', 0.2)),
                   font_path=str(wp.get('ui.font_path', '')), colors=wp.get('ui.colors', None), video_fps=int(wp.get('ui.video_fps', 30)), actions={})

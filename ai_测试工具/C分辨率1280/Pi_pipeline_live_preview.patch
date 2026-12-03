@@ -1,0 +1,33 @@
+--- pipeline.py.bak_20261203_livepreview	2026-11-05 14:42:28.698059030 +0000
++++ pipeline.py	2026-12-03 04:46:06.685848699 +0000
+@@ -101,11 +101,12 @@
+             if execution is not None:
+                 limits = {'observer_workers': 4, 'opencv_threads': 4, 'ui_fps': 30}
+                 if (not set(limits) <= set(execution)
+-                        or set(execution)-set(limits)-{'correlation_backend','execution_backend'}
++                        or set(execution)-set(limits)-{'correlation_backend','execution_backend','live_preview'}
+                         or any(type(execution[k]) is not int or not 1 <= execution[k] <= high
+                                for k, high in limits.items())
+                         or execution.get('correlation_backend','opencv') not in ('opencv','box_sum','box_sum_cached')
+-                        or execution.get('execution_backend','thread') not in ('thread','process')):
++                        or execution.get('execution_backend','thread') not in ('thread','process')
++                        or type(execution.get('live_preview', False)) is not bool):
+                     raise ValueError('Pi运行配置的线程数/界面频率无效')
+                 self.deployment_runtime = copy.deepcopy(execution)
+             timing = self.integration.settings.get('deployment_timing')
+@@ -903,6 +904,14 @@
+     def _build_d_ui_state(self):
+         frame, result, observation, polygons, audit = self._d_current_snapshot()
+         st = UIState(frame=frame.left if frame else None)
++        # ★ 2026-12-03 显示与识别解耦（仅 deployment_runtime.live_preview: true 时启用，默认关闭）：
++        #   界面画面改用采集线程最新相机帧，框/文字仍是上一次识别结果（坐标同一像素系）；
++        #   尺寸与识别帧不一致时不替换。显示fps与识别更新率分开统计，补帧不算识别帧率。
++        if (self.deployment_runtime or {}).get('live_preview') and st.frame is not None:
++            with self.sh.lock:
++                live = self._c_input
++            if live is not None and live[0].left is not None and live[0].left.shape == st.frame.shape:
++                st.frame = live[0].left
+         st.level = OK if result.allow_start else ERROR if result.state == 'alarm' else WARN
+         st.title = ('D：可以开始组装' if result.allow_start else
+                     'D：错放/缺件报警' if result.state == 'alarm' else 'D：等待确认')
+a2d95c7d7120e938ce415f4b867c4de4c8607fbd9c3a3ccdfb1482ffb3c66b8c  pipeline.py
