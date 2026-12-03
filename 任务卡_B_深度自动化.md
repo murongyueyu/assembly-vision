@@ -45,3 +45,9 @@ Pi 主机 rpi4-assembly.local（SSH 加 `-o HostKeyAlias=192.168.34.20`）；Pyt
 - 用户决定：实验期不判合格；授权改pipeline.py/integration.py/auto_height.yaml（实际未改auto_height.yaml、app.py、ui/*）。
 - 改动文件：`core/depth.py`（新函数/类）、`tests/test_depth_auto.py`（新，已登记run_all，32模块全绿）、`tools/b_position_grid.py`、`tools/b_position_grid_analyze.py`、`tools/b_live_view.py`、`config/depth_auto_cap.yaml`；Pi版`pipeline.py`/`integration.py`补丁见`docs/B自动高度_源代码补丁.patch`。`calib/c5_assembly_baseline.py`、`depth_d435.yaml`未改（位置网格用独立工具）。
 - 验收对照：位置网格9位置−0.64～+0.72mm（达「±1mm内」，未达0.5mm）；与11-05固定框的对照为**离线模拟**（非同场运行旧程序）；原始数据/失败样本全保留；左下一带未知；`--windowed`与旧模式兼容通过；相机线程释放通过。未验收：完整六步自动测高、可用区、位置修正启用、0.5mm。
+
+### 补充收尾（同日后半段）
+- 固定测量位置（中央偏下）验证、测完画面叠加顶盖椭圆+圆心（`pipeline.py`补丁，白色粗线）、阶梯式精度验收口径（`ACCURACY_TIERS`/`evaluate_accuracy_tiers`，已测试）均已完成并记入B验证文档；用户确认的验收口径是固定位置重复性±0.2mm、与卡尺±0.3～0.5mm，不追0.1mm。
+- 评估结果：固定位置主程序14次达0.5mm档，原位6组和9位置达0.7mm档，0.1/0.3mm档未达。
+- 未验收：完整六步自动测高、可用区、固定位置+0.44mm偏置修正、位置修正启用。
+- 跨模块：UI红色横幅遮挡画面属F，B未改；已写`提示词_F_横幅遮挡画面.md`。1920分辨率属C，已写`提示词_C_分辨率1920与帧率.md`并由C对话评估为不可行（rev.3z.4）。
