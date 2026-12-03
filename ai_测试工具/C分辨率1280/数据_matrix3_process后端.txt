@@ -1,0 +1,7 @@
+68:  execution_backend: process
+== PROC 640 480 asis 8
+RESULT {"W": 640, "H": 480, "mode": "asis", "ui_fps_cap": 8, "secs": 31.9, "ui_calls_per_s": 8.0, "distinct_frames_per_s": 6.0, "recog_frames_per_s": 5.9, "cpu_pct": 47.7, "temp": 50.147, "cam_fps": null}
+== PROC 640 480 live 30
+RESULT {"W": 640, "H": 480, "mode": "live", "ui_fps_cap": 30, "secs": 40.8, "ui_calls_per_s": 22.8, "distinct_frames_per_s": 10.9, "recog_frames_per_s": 4.0, "cpu_pct": 55.1, "temp": 57.452, "cam_fps": null}
+== PROC 1280 720 live 30
+RESULT {"W": 1280, "H": 720, "mode": "live", "ui_fps_cap": 30, "secs": 43.9, "ui_calls_per_s": 21.3, "distinct_frames_per_s": 7.3, "recog_frames_per_s": 1.3, "cpu_pct": 57.6, "temp": 59.887, "cam_fps": null}
