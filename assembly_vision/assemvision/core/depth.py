@@ -349,3 +349,575 @@ class DepthEstimator:
         if vals.size < 20:
             return None
         return float(np.median(vals))
+
+
+# ════════════════════════════════════════════════════════════════════
+# 2026-12-03 B 深度自动化：自动定位顶盖测区 + 环形参考面 + 位置修正（纯函数）
+# ★ 只处理数组，不碰相机/主程序；失败一律返回 ok=False 与原因，绝不沿用历史位置。
+# ★ 测量表面仍是 cap_region（顶盖相对周围绿垫的局部代表高度），不是轮盘顶面，
+#   也不代表紧固合格。
+# ════════════════════════════════════════════════════════════════════
+AUTO_CAP_DEFAULTS = dict(
+    min_part_area_px=400,        # 装配体外形最小面积
+    max_second_ratio=0.35,       # 第二大连通域/最大连通域 > 此值 → 视为多件，未知
+    border_margin_px=2,          # 装配体外形贴到画面边缘 → 被截断，质心不可信
+    cap_r_min_fraction=0.30, cap_r_max_fraction=0.62,   # 顶盖半径/（去底座后）装配体等效半径
+    cap_search_fraction=0.5,     # 顶盖中心离「轮圈圆盘中心」不超过 此比例×轮圈半径（斜视时顶盖相对轮圈会错位约10px）
+    cap_interior_edge_weight=30.0,  # 圆内部边缘密度惩罚：顶盖内部光滑，轮辐交叉处不光滑
+    cap_min_edge_points=30, cap_min_sectors=6, cap_min_axis_ratio=0.55,
+    cap_max_center_shift=0.5,    # 椭圆中心与Hough圆心偏差上限（×Hough半径）
+    handle_open_fraction=0.45,   # 去把手：开运算核直径 = 该比例×装配体等效半径
+    high_fraction=0.6,           # 二次定位：只保留高度 ≥ 该比例×P90 的零件像素（去掉贴桌的底座圆盘）
+    hub_fraction=0.20,           # 顶盖测区半径 = 该比例 × 装配体等效半径
+    min_hub_radius_px=4.0,
+    ring_gap_fraction=0.12,      # 环形参考与装配体外形的间隙（×等效半径）
+    ring_width_fraction=0.35,    # 环宽（×等效半径）
+    min_gap_px=3, min_ring_px=6,
+    min_ring_points=120, min_target_points=30,
+    min_target_ratio=0.5,        # 测区内有效深度点比例
+    min_sectors=6, sector_count=8, min_sector_points=8,   # 参考必须「围住」目标
+    min_z_mm=150.0, max_z_mm=1000.0,
+    max_plane_rms_mm=1.5, fit_iterations=5, max_fit_points=4000,
+    target_mad_k=3.0, max_target_spread_mm=4.0,
+)
+
+
+def _params(overrides):
+    p = dict(AUTO_CAP_DEFAULTS)
+    if overrides:
+        unknown = set(overrides) - set(p)
+        if unknown:
+            raise ValueError("未知自动测高参数：%s" % sorted(unknown))
+        p.update(overrides)
+    return p
+
+
+def locate_part_center(part_mask, params=None, exclude_mask=None, check_multiple=True):
+    """装配体外形（填充凸包）的质心与等效半径；多件/过小/无 → 未知。
+
+    part_mask 取 A 的金属/黄铜掩膜；exclude_mask（手套、料盘区）里的像素先剔除。
+    """
+    p = _params(params)
+    m = np.asarray(part_mask, bool).copy()
+    if exclude_mask is not None:
+        m &= ~np.asarray(exclude_mask, bool)
+    if not m.any():
+        return dict(ok=False, reason="没有零件掩膜")
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+    closed = cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_CLOSE, k)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(closed, connectivity=8)
+    if n <= 1:
+        return dict(ok=False, reason="没有零件掩膜")
+    areas = stats[1:, cv2.CC_STAT_AREA]
+    order = np.argsort(areas)[::-1]
+    big = int(areas[order[0]])
+    if big < p["min_part_area_px"]:
+        return dict(ok=False, reason="零件外形过小")
+    if check_multiple and len(order) > 1 and areas[order[1]] > p["max_second_ratio"] * big:
+        return dict(ok=False, reason="画面内有多个相近零件，无法唯一定位顶盖")
+    x0, y0, bw, bh, _ = stats[int(order[0]) + 1]
+    mg = int(p["border_margin_px"])
+    if x0 <= mg or y0 <= mg or x0 + bw >= m.shape[1] - mg or y0 + bh >= m.shape[0] - mg:
+        return dict(ok=False, reason="装配体被画面边缘截断，无法可靠定位顶盖")
+    comp = (labels == int(order[0]) + 1).astype(np.uint8)
+    cnts, _ = cv2.findContours(comp, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    hull = cv2.convexHull(np.vstack(cnts))
+    hull_mask = np.zeros(m.shape, np.uint8)
+    cv2.fillConvexPoly(hull_mask, hull, 1)
+    mo = cv2.moments(hull_mask, binaryImage=True)
+    if mo["m00"] <= 0:
+        return dict(ok=False, reason="零件外形退化")
+    area = float(mo["m00"])
+    return dict(ok=True, reason="ok", center=(mo["m10"] / area, mo["m01"] / area),
+                radius_px=float(np.sqrt(area / np.pi)), hull_mask=hull_mask.astype(bool),
+                part_mask=comp.astype(bool))
+
+
+def locate_cap_ellipse(bgr, center, radius_px, params=None):
+    """在彩色图里找顶盖圆盘的椭圆，返回椭圆中心（两焦点中点，倾斜不影响）。
+
+    顶盖是圆盘，倾斜后成像为椭圆；不能用轮圈/外形质心估计（2026-12-03 用户指出并实测偏6~11px）。
+    霍夫圆只给近似位置，之后在其环带内取 Canny 边缘点做 cv2.fitEllipse；
+    边缘点不足、绕圈覆盖不足、形状不合理 → 返回 None（调用方输出未知，不退回别的估计）。
+    """
+    p = _params(params)
+    h, w = bgr.shape[:2]
+    cx, cy = center
+    win = p["cap_search_fraction"] * radius_px
+    r0 = int(max(20, radius_px * 1.2))
+    x0, y0 = int(max(0, cx - r0)), int(max(0, cy - r0))
+    x1, y1 = int(min(w, cx + r0)), int(min(h, cy + r0))
+    roi = bgr[y0:y1, x0:x1]
+    if roi.shape[0] < 20 or roi.shape[1] < 20:
+        return None
+    g = cv2.GaussianBlur(cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY), (5, 5), 1.5)
+    rmin = max(4, int(round(p["cap_r_min_fraction"] * radius_px)))
+    rmax = max(rmin + 2, int(round(p["cap_r_max_fraction"] * radius_px)))
+    circles = cv2.HoughCircles(g, cv2.HOUGH_GRADIENT, dp=1, minDist=8, param1=60, param2=14,
+                               minRadius=rmin, maxRadius=rmax)
+    if circles is None:
+        return None
+    edges = cv2.Canny(g, 30, 90)
+    ey, ex = np.nonzero(edges)
+    best = None
+    for hx, hy, hr in circles[0][:20]:
+        hx, hy = float(hx) + x0, float(hy) + y0
+        if np.hypot(hx - cx, hy - cy) > win:
+            continue
+        d = np.hypot(ex + x0 - hx, ey + y0 - hy)
+        sel = (d >= 0.7 * hr) & (d <= 1.3 * hr)
+        if int(sel.sum()) < p["cap_min_edge_points"]:
+            continue
+        pts = np.column_stack((ex[sel] + x0, ey[sel] + y0)).astype(np.float32)
+        ang = np.arctan2(pts[:, 1] - hy, pts[:, 0] - hx)
+        sectors = ((ang + np.pi) / (2 * np.pi) * 8).astype(int) % 8
+        covered = int((np.bincount(sectors, minlength=8) >= 3).sum())
+        if covered < p["cap_min_sectors"]:
+            continue
+        (ex0, ey0), (ma, mb), angle = cv2.fitEllipse(pts)
+        major, minor = max(ma, mb) / 2.0, min(ma, mb) / 2.0
+        if minor <= 0 or minor / major < p["cap_min_axis_ratio"]:
+            continue
+        if not (0.7 * hr <= major <= 1.4 * hr):
+            continue
+        if np.hypot(ex0 - hx, ey0 - hy) > p["cap_max_center_shift"] * hr:
+            continue
+        # 点到椭圆的粗略残差：按各点相对椭圆中心的归一化半径偏差
+        t = np.deg2rad(angle)
+        dx, dy = pts[:, 0] - ex0, pts[:, 1] - ey0
+        u = dx * np.cos(t) + dy * np.sin(t)
+        v = -dx * np.sin(t) + dy * np.cos(t)
+        a, b = ma / 2.0, mb / 2.0
+        resid = float(np.median(np.abs(np.sqrt((u / a) ** 2 + (v / b) ** 2) - 1.0)))
+        inside = d < 0.6 * hr
+        dens = float(np.count_nonzero(inside)) / max(1.0, np.pi * (0.6 * hr) ** 2)
+        score = covered * len(pts) / ((1.0 + 20.0 * resid) * (1.0 + p["cap_interior_edge_weight"] * dens))
+        if best is None or score > best["score"]:
+            best = dict(center=(float(ex0), float(ey0)), axes=(float(major), float(minor)),
+                        angle=float(angle), hough=(hx, hy, float(hr)), edge_points=int(len(pts)),
+                        sectors=covered, resid=resid, interior_edge_density=dens, score=float(score))
+    return best
+
+
+def locate_rim_center(high_mask, radius_px, params=None):
+    """轮圈圆盘中心：填满轮辐孔洞 → 开运算去掉伸出的把手 → 最大连通域质心。
+
+    顶盖与轮圈同轴；把手长短不一，直接用外形质心会偏几个像素（2026-12-03 实测约6px）。
+    """
+    p = _params(params)
+    m = np.asarray(high_mask, np.uint8)
+    cnts, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not cnts:
+        return None
+    filled = np.zeros_like(m)
+    cv2.drawContours(filled, cnts, -1, 1, thickness=cv2.FILLED)
+    k = max(5, int(round(p["handle_open_fraction"] * radius_px)) | 1)
+    opened = cv2.morphologyEx(filled, cv2.MORPH_OPEN,
+                              cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
+    n, labels, stats, cent = cv2.connectedComponentsWithStats(opened, connectivity=8)
+    if n <= 1:
+        return None
+    i = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    area = float(stats[i, cv2.CC_STAT_AREA])
+    if area < 0.15 * float(filled.sum()):
+        return None
+    return dict(center=(float(cent[i][0]), float(cent[i][1])), radius_px=float(np.sqrt(area / np.pi)))
+
+
+def disc_mask(shape, center, radius):
+    vv, uu = np.mgrid[0:shape[0], 0:shape[1]]
+    return (uu - center[0]) ** 2 + (vv - center[1]) ** 2 <= radius * radius
+
+
+def ring_reference_mask(hull_mask, radius_px, params=None, green_mask=None, exclude_mask=None):
+    """环绕装配体外形的环形参考区；可限制在绿垫像素内，并排除手/其他物体。"""
+    p = _params(params)
+    gap = max(int(p["min_gap_px"]), int(round(p["ring_gap_fraction"] * radius_px)))
+    width = max(int(p["min_ring_px"]), int(round(p["ring_width_fraction"] * radius_px)))
+    hull = np.asarray(hull_mask, np.uint8)
+
+    def grow(r):
+        k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+        return cv2.dilate(hull, k).astype(bool)
+    ring = grow(gap + width) & ~grow(gap)
+    if green_mask is not None:
+        ring &= np.asarray(green_mask, bool)
+    if exclude_mask is not None:
+        ring &= ~np.asarray(exclude_mask, bool)
+    return ring
+
+
+def fit_plane_robust(points, residual_limit_mm=2.0, iterations=5, min_points=50,
+                     min_ratio=0.6, max_points=4000):
+    """三维点 → 平面 Z=ax+by+c 的法向形式；MAD 迭代剔除离群点。
+
+    返回 dict(ok, normal, offset_mm, rms_mm, inliers, reason)。n·p = offset。
+    """
+    pts = np.asarray(points, np.float64).reshape(-1, 3)
+    pts = pts[np.isfinite(pts).all(axis=1)]
+    if len(pts) < max(3, min_points):
+        return dict(ok=False, reason="拟合点不足")
+    if len(pts) > max_points:
+        pts = pts[np.linspace(0, len(pts) - 1, max_points, dtype=int)]
+    original, cur = pts, pts
+    for _ in range(max(1, iterations)):
+        A = np.column_stack((cur[:, :2], np.ones(len(cur))))
+        abc, _, rank, _ = np.linalg.lstsq(A, cur[:, 2], rcond=None)
+        if rank < 3:
+            return dict(ok=False, reason="参考点共线，无法拟合平面")
+        n = np.array([-abc[0], -abc[1], 1.0])
+        ln = np.linalg.norm(n)
+        n /= ln
+        off = float(abc[2] / ln)
+        res = original @ n - off
+        med = np.median(res)
+        mad = float(np.median(np.abs(res - med)))
+        keep = np.abs(res - med) <= max(residual_limit_mm, 3.0 * mad)
+        if int(keep.sum()) < min_points or float(keep.mean()) < min_ratio:
+            return dict(ok=False, reason="参考内点不足")
+        cur = original[keep]
+    A = np.column_stack((cur[:, :2], np.ones(len(cur))))
+    abc, _, rank, _ = np.linalg.lstsq(A, cur[:, 2], rcond=None)
+    if rank < 3:
+        return dict(ok=False, reason="参考退化")
+    n = np.array([-abc[0], -abc[1], 1.0])
+    ln = np.linalg.norm(n)
+    n /= ln
+    off = float(abc[2] / ln)
+    rms = float(np.sqrt(np.mean((cur @ n - off) ** 2)))
+    return dict(ok=True, reason="ok", normal=n, offset_mm=off, rms_mm=rms, inliers=int(len(cur)))
+
+
+def reject_outliers_mad(values, k=3.0):
+    """返回保留掩膜：偏离中位数超过 k×MAD（且至少 0.3mm 底线）的点判离群。"""
+    v = np.asarray(values, np.float64)
+    med = np.median(v)
+    mad = float(np.median(np.abs(v - med)))
+    return np.abs(v - med) <= max(k * 1.4826 * mad, 0.3)
+
+
+def measure_cap_auto(xyz, part_mask, green_mask=None, exclude_mask=None, params=None, bgr=None,
+                     cap_override=None):
+    """自动定位 → 环形参考平面 → 顶盖测区法向高度（mm）。无效即未知，不补值。
+
+    xyz：(H,W,3) 同帧 SDK 反投影毫米；part_mask：A 的装配体金属/黄铜掩膜。
+    """
+    p = _params(params)
+    out = dict(ok=False, height_mm=None, reason="", surface="cap_region", method="auto_ring")
+    xyz = np.asarray(xyz)
+    if xyz.ndim != 3 or xyz.shape[2] != 3:
+        raise ValueError("xyz 必须是 (H,W,3)")
+    shape = xyz.shape[:2]
+    for name, m in (("part_mask", part_mask), ("green_mask", green_mask),
+                    ("exclude_mask", exclude_mask)):
+        if m is not None and np.asarray(m).shape != shape:
+            raise ValueError("%s 与 xyz 尺寸不一致" % name)
+    loc = locate_part_center(part_mask, p, exclude_mask)
+    if not loc["ok"]:
+        out["reason"] = loc["reason"]
+        return out
+    cx, cy = loc["center"]
+    r = loc["radius_px"]
+    out.update(center_px=[float(cx), float(cy)], part_radius_px=float(r))
+    valid = (np.isfinite(xyz).all(axis=2) & (xyz[..., 2] >= p["min_z_mm"])
+             & (xyz[..., 2] <= p["max_z_mm"]))
+    hub_r = max(p["min_hub_radius_px"], p["hub_fraction"] * r)
+    target = disc_mask(shape, (cx, cy), hub_r) & loc["part_mask"]
+    if exclude_mask is not None:
+        target &= ~np.asarray(exclude_mask, bool)
+    ring = ring_reference_mask(loc["hull_mask"], r, p, green_mask, exclude_mask)
+    t_all, t_ok = int(target.sum()), int((target & valid).sum())
+    out.update(target_points=t_ok, target_valid_ratio=t_ok / max(1, t_all),
+               ring_points=int((ring & valid).sum()), target_radius_px=float(hub_r))
+    if t_ok < p["min_target_points"] or t_ok / max(1, t_all) < p["min_target_ratio"]:
+        out["reason"] = "顶盖测区有效深度不足（反光空洞或被遮挡）"
+        return out
+    if out["ring_points"] < p["min_ring_points"]:
+        out["reason"] = "环形参考面有效深度不足"
+        return out
+    # 参考必须围住目标：按角度分扇区，足够多的扇区有点才算
+    rv, ru = np.nonzero(ring & valid)
+    ang = np.arctan2(rv - cy, ru - cx)
+    sec = ((ang + np.pi) / (2 * np.pi) * p["sector_count"]).astype(int) % p["sector_count"]
+    counts = np.bincount(sec, minlength=p["sector_count"])
+    covered = int((counts >= p["min_sector_points"]).sum())
+    out["ring_sectors"] = covered
+    if covered < p["min_sectors"]:
+        out["reason"] = "参考面没有围住顶盖（%d/%d 扇区），可能靠近画面边缘或料盘" % (
+            covered, p["sector_count"])
+        return out
+    fit = fit_plane_robust(xyz[ring & valid], 2.0, p["fit_iterations"],
+                           p["min_ring_points"] // 2, 0.5, p["max_fit_points"])
+    if not fit["ok"]:
+        out["reason"] = "环形参考面：" + fit["reason"]
+        return out
+    out.update(plane_rms_mm=fit["rms_mm"], reference_inliers=fit["inliers"],
+               plane_normal=fit["normal"].tolist(), plane_offset_mm=fit["offset_mm"])
+    if fit["rms_mm"] > p["max_plane_rms_mm"]:
+        out["reason"] = "环形参考面残差超限"
+        return out
+    # ★ 二次定位：斜视时底座圆盘会露在轮盘旁边，混进凸包会把质心拽偏、测区落到轮辐上
+    #   （2026-12-03 P04 实测偏低2.5mm）。用平面算出每个零件像素的高度，只留「高的」再定位。
+    pm = loc["part_mask"] & valid
+    hv = fit["offset_mm"] - xyz[pm].astype(np.float64) @ fit["normal"]
+    if len(hv) < p["min_target_points"]:
+        out["reason"] = "零件有效深度不足，无法二次定位顶盖"
+        return out
+    high = np.zeros(shape, bool)
+    high[pm] = hv >= p["high_fraction"] * float(np.percentile(hv, 90))
+    # 第一遍已确认只有一个装配体；二次定位时轮盘可能碎成几块，只取最大块，不再判「多件」
+    loc2 = locate_part_center(high, p, check_multiple=False)
+    if not loc2["ok"]:
+        out["reason"] = "二次定位顶盖失败：" + loc2["reason"]
+        return out
+    # ★ 搜索种子 = 轮圈圆盘中心（填满孔洞+开运算去把手）。高处外形的质心会被轮盘旁露出的
+    #   立柱/底座拉偏约29px，真顶盖掉到搜索窗口外（2026-12-03 左下位置主程序实测假有效64mm）。
+    #   种子只划定搜索范围；最终圆心仍来自顶盖椭圆本身。
+    rim_seed = locate_rim_center(loc2["part_mask"], loc2["radius_px"], p)
+    seed_c = rim_seed["center"] if rim_seed else loc2["center"]
+    seed_r = rim_seed["radius_px"] if rim_seed else loc2["radius_px"]
+    out.update(seed_px=[float(seed_c[0]), float(seed_c[1])], seed_radius_px=float(seed_r))
+    if cap_override is not None:
+        # 多帧稳定定位给出的固定椭圆（CapTracker）；本帧只用它取测区，不再自己找圆
+        cx2, cy2 = cap_override["center"]
+        out.update(cap_ellipse=dict(axes=cap_override["axes"], angle=cap_override.get("angle", 0.0)),
+                   locate_method="cap_ellipse_stable")
+        hub_r = max(p["min_hub_radius_px"], 0.5 * cap_override["axes"][1])
+    elif bgr is not None:
+        # ★ 正式路径：在彩色图里找顶盖椭圆，用椭圆中心（焦点中点）。找不到 = 未知。
+        ell = locate_cap_ellipse(bgr, seed_c, seed_r, p)
+        if ell is None:
+            out["reason"] = "二次定位顶盖失败：彩色图中找不到顶盖椭圆"
+            return out
+        cx2, cy2 = ell["center"]
+        out.update(cap_ellipse=dict(axes=ell["axes"], angle=ell["angle"],
+                                    edge_points=ell["edge_points"], sectors=ell["sectors"]),
+                   locate_method="cap_ellipse")
+        hub_r = max(p["min_hub_radius_px"], 0.5 * ell["axes"][1])
+    else:
+        # 仅无彩色图的纯数组测试用：轮圈几何近似，不得用于现场。
+        rim = locate_rim_center(loc2["part_mask"], loc2["radius_px"], p)
+        if rim is None:
+            out["reason"] = "二次定位顶盖失败：找不到轮圈圆盘"
+            return out
+        cx2, cy2 = rim["center"]
+        out["locate_method"] = "rim_geometry_no_image"
+        hub_r = max(p["min_hub_radius_px"], p["hub_fraction"] * rim["radius_px"])
+    target = disc_mask(shape, (cx2, cy2), hub_r) & loc["part_mask"]
+    if exclude_mask is not None:
+        target &= ~np.asarray(exclude_mask, bool)
+    t_ok2 = int((target & valid).sum())
+    out.update(center_hull_px=[float(cx), float(cy)], center_px=[float(cx2), float(cy2)],
+               target_radius_px=float(hub_r), target_points=t_ok2,
+               target_valid_ratio=t_ok2 / max(1, int(target.sum())))
+    if t_ok2 < p["min_target_points"] or out["target_valid_ratio"] < p["min_target_ratio"]:
+        out["reason"] = "顶盖测区有效深度不足（二次定位后）"
+        return out
+    heights = fit["offset_mm"] - xyz[target & valid].astype(np.float64) @ fit["normal"]
+    keep = reject_outliers_mad(heights, p["target_mad_k"])
+    heights = heights[keep]
+    out["target_rejected"] = int((~keep).sum())
+    if len(heights) < p["min_target_points"]:
+        out["reason"] = "顶盖测区剔除离群后点数不足"
+        return out
+    out["part_top_p90_mm"] = float(np.percentile(hv, 90))     # 装配体高处（轮盘/顶盖）参考
+    out["cap_below_top_mm"] = out["part_top_p90_mm"] - float(np.median(heights))
+    spread = float(np.percentile(heights, 90) - np.percentile(heights, 10))
+    out["height_spread_mm"] = spread
+    if spread > p["max_target_spread_mm"]:
+        out["reason"] = "顶盖测区高度散布超限"
+        return out
+    out.update(ok=True, reason="ok", height_mm=float(np.median(heights)))
+    return out
+
+
+# ── 位置修正：只由「网格重复性实验」拟合，默认不启用 ─────────────────
+POSITION_TERMS = ("du", "dv", "r2", "dv2", "du2")
+
+
+def _pos_features(center_px, image_size, terms=("du", "dv", "r2")):
+    w, h = image_size
+    du, dv = (center_px[0] - w / 2.0) / w, (center_px[1] - h / 2.0) / h
+    table = dict(du=du, dv=dv, r2=du * du + dv * dv, dv2=dv * dv, du2=du * du)
+    return np.array([table[t] for t in terms])
+
+
+def fit_position_correction(records, image_size, min_positions=8, terms=("du", "dv", "r2")):
+    """records：[(u,v,measured_mm,truth_mm)]。拟合 误差 ≈ c0 + Σ c_i·term_i。
+
+    terms 取自 POSITION_TERMS（du/dv 为相对画面中心的归一化坐标）。
+    c0 是整体偏置；位置项相对训练位置的平均位置扣除，整体平均读数不变。
+    样本不足 → 不给修正（ok=False）。★ 候选模型必须用没参与挑选的新位置验证后才能启用。
+    """
+    terms = tuple(terms)
+    if any(t not in POSITION_TERMS for t in terms):
+        raise ValueError("未知位置项：%s" % (terms,))
+    if len(records) < min_positions:
+        return dict(ok=False, reason="位置样本不足（%d<%d）" % (len(records), min_positions))
+    X = np.array([[1.0, *_pos_features((u, v), image_size, terms)] for u, v, _, _ in records])
+    y = np.array([m - t for _, _, m, t in records], float)
+    if not np.isfinite(X).all() or not np.isfinite(y).all():
+        return dict(ok=False, reason="样本含无效值")
+    if np.linalg.matrix_rank(X) < X.shape[1]:
+        return dict(ok=False, reason="位置分布退化，无法拟合")
+    coef, *_ = np.linalg.lstsq(X, y, rcond=None)
+    resid = y - X @ coef
+    feat_mean = X[:, 1:].mean(axis=0)
+    return dict(ok=True, reason="ok", coef=[float(c) for c in coef], terms=list(terms),
+                feat_mean=[float(v) for v in feat_mean],
+                image_size=[int(image_size[0]), int(image_size[1])],
+                rms_before_mm=float(np.sqrt(np.mean((y - y.mean()) ** 2))),
+                rms_after_mm=float(np.sqrt(np.mean(resid ** 2))))
+
+
+def apply_position_correction(height_mm, center_px, model):
+    """扣除位置相关项；无模型/无效输入 → 原值/None（None 保持未知）。"""
+    if height_mm is None or not np.isfinite(height_mm):
+        return None
+    if not model or not model.get("ok"):
+        return float(height_mm)
+    f = _pos_features(center_px, model["image_size"], tuple(model.get("terms", ("du", "dv", "r2"))))
+    fm = np.asarray(model.get("feat_mean", np.zeros(len(f))), float)
+    return float(height_mm - float(np.dot(model["coef"][1:], f - fm)))
+
+
+class CapTracker:
+    """多帧稳定定位 + 逐帧测高取中位数（静止场景下圆心不再每帧乱跳）。
+
+    2026-12-03 实测：单帧定位在静止画面里圆心帧间标准差1~5px、最大偏离13px——
+    原因是霍夫搜索种子每帧都变、候选圆来回切换，加上传感器噪声。
+    做法：取最近 K 帧，各帧种子取中位数，在 K 帧平均图上定位一次椭圆，得到固定圆心，
+    再用同一圆心逐帧测高。种子散得太开（装配体在动）→ 不稳定 → 未知，不出读数。
+    """
+
+    def __init__(self, params=None, frames=15, min_frames=8, max_seed_spread_px=4.0):
+        self.p = _params(params)
+        self.k, self.min_frames, self.max_spread = int(frames), int(min_frames), float(max_seed_spread_px)
+        self.items = []
+
+    def reset(self):
+        self.items = []
+
+    def add(self, bgr, xyz, part_mask, green_mask=None, exclude_mask=None):
+        """加入一帧；返回该帧的单帧结果（仅供取景显示，不是最终读数）。"""
+        r = measure_cap_auto(xyz, part_mask, green_mask, exclude_mask, self.p, bgr=bgr)
+        self.items.append(dict(bgr=bgr, xyz=xyz, part=part_mask, green=green_mask,
+                               excl=exclude_mask, single=r))
+        if len(self.items) > self.k:
+            self.items.pop(0)
+        return r
+
+    def stable(self):
+        out = dict(ok=False, height_mm=None, reason="", surface="cap_region", method="auto_ring_stable")
+        seeds = [it["single"] for it in self.items if it["single"].get("seed_px")]
+        if len(seeds) < self.min_frames:
+            out["reason"] = "稳定定位：有效帧不足（%d/%d）" % (len(seeds), self.min_frames)
+            return out
+        sp = np.array([s["seed_px"] for s in seeds])
+        med = np.median(sp, axis=0)
+        dist = np.hypot(*(sp - med).T)
+        # 用 75 分位判稳定：个别帧种子乱跳（轮盘碎块）只剔除该帧，不否掉整个位置
+        spread = float(np.percentile(dist, 75))
+        out["seed_spread_px"] = spread
+        if spread > self.max_spread:
+            out["reason"] = "装配体还在移动或不稳定（种子散布 %.1fpx），请保持静止" % spread
+            return out
+        keep = dist <= max(2.0 * self.max_spread, 3.0 * spread)
+        seeds = [s for s, k in zip(seeds, keep) if k]
+        sp = sp[keep]
+        med = np.median(sp, axis=0)
+        use = [it for it in self.items if it["single"].get("seed_px")]
+        use = [it for it, k in zip(use, keep) if k]
+        if len(use) < self.min_frames:
+            out["reason"] = "稳定定位：剔除离群种子后有效帧不足（%d/%d）" % (len(use), self.min_frames)
+            return out
+        mean_bgr = np.mean(np.stack([it["bgr"] for it in use]).astype(np.float32), axis=0).astype(np.uint8)
+        rad = float(np.median([s["seed_radius_px"] for s in seeds]))
+        ell = locate_cap_ellipse(mean_bgr, (float(med[0]), float(med[1])), rad, self.p)
+        if ell is None:
+            out["reason"] = "二次定位顶盖失败：平均图中找不到顶盖椭圆"
+            return out
+        override = dict(center=ell["center"], axes=ell["axes"], angle=ell["angle"])
+        hs, rs = [], []
+        for it in use:
+            r = measure_cap_auto(it["xyz"], it["part"], it["green"], it["excl"], self.p,
+                                 bgr=it["bgr"], cap_override=override)
+            rs.append(r)
+            if r["ok"]:
+                hs.append(r["height_mm"])
+        out.update(center_px=[float(ell["center"][0]), float(ell["center"][1])],
+                   cap_ellipse=dict(axes=ell["axes"], angle=ell["angle"]),
+                   frames_used=len(use), frames_valid=len(hs))
+        if len(hs) < max(3, len(use) // 2):
+            reasons = sorted({r["reason"] for r in rs if not r["ok"]})
+            out["reason"] = "有效帧不足（%d/%d）：%s" % (len(hs), len(use), "；".join(reasons)[:80])
+            return out
+        out.update(ok=True, reason="ok", height_mm=float(np.median(hs)),
+                   height_std_mm=float(np.std(hs)))
+        return out
+
+
+class PartSettleGate:
+    """放置检测：零件在场 + 手已移出 + 位置静止，累计满 hold_s 才放行测高。
+
+    取代 11-05 的固定小框「放进去保持」：不要求对准任何固定位置，
+    只看 A 的零件掩膜最大连通域的位置是否静止。移动/手在画面/零件消失都清零。
+    """
+
+    def __init__(self, hold_s=2.0, max_move_px=6.0, max_glove_px=20, params=None, motion_p95=7.0):
+        self.hold_s, self.max_move, self.max_glove = float(hold_s), float(max_move_px), int(max_glove_px)
+        self.motion_p95 = float(motion_p95)   # 静止≈3，平移2px≈10，5px≈20（2026-12-03 实测）
+        self.p = _params(params)
+        self.reset()
+
+    def reset(self):
+        self.ref, self.hold, self.last_t, self.center, self.bad = None, 0.0, None, None, 0
+        self.ref_gray, self.ref_box = None, None
+
+    def update(self, part_mask, glove_px, now, gray=None):
+        """返回 dict(state, hold_s, center)；state: absent/hand/moving/holding/ready。"""
+        dt = 0.0 if self.last_t is None else max(0.0, now - self.last_t)
+        self.last_t = now
+        if glove_px > self.max_glove:
+            self.ref, self.hold, self.ref_gray = None, 0.0, None
+            return dict(state="hand", hold_s=0.0, center=None)
+        loc = locate_part_center(part_mask, self.p, check_multiple=False)
+        if not loc["ok"]:
+            self.ref, self.hold, self.ref_gray = None, 0.0, None
+            return dict(state="absent", hold_s=0.0, center=None, reason=loc["reason"])
+        c = np.array(loc["center"], float)
+        self.center = (float(c[0]), float(c[1]))
+        if gray is not None:
+            # ★ 静止判据用图像差：外形质心会因掩膜边缘闪烁抖 10px 左右，不可靠；
+            #   与起始快照在装配体范围内的差（95分位）超过阈值才算移动。
+            g = cv2.GaussianBlur(np.asarray(gray, np.uint8), (5, 5), 1.5).astype(np.int16)
+            ys, xs = np.nonzero(loc["hull_mask"])
+            box = (max(0, int(xs.min()) - 20), max(0, int(ys.min()) - 20),
+                   min(g.shape[1], int(xs.max()) + 21), min(g.shape[0], int(ys.max()) + 21))
+            if self.ref_gray is None or self.ref_gray.shape != g.shape:
+                self.ref_gray, self.ref_box, self.hold = g, box, 0.0
+                return dict(state="moving", hold_s=0.0, center=self.center)
+            x0, y0, x1, y1 = self.ref_box
+            diff = np.abs(g[y0:y1, x0:x1] - self.ref_gray[y0:y1, x0:x1])
+            if float(np.percentile(diff, 95)) > self.motion_p95:
+                self.ref_gray, self.ref_box, self.hold = g, box, 0.0
+                return dict(state="moving", hold_s=0.0, center=self.center)
+            self.hold += min(dt, 0.5)
+            state = "ready" if self.hold >= self.hold_s else "holding"
+            return dict(state=state, hold_s=self.hold, center=self.center)
+        if self.ref is None:
+            self.ref, self.hold, self.bad = c, 0.0, 0
+            return dict(state="moving", hold_s=0.0, center=self.center)
+        if float(np.hypot(*(c - self.ref))) > self.max_move:
+            # 掩膜外形质心每帧会抖几个像素：单帧超限忽略，连续两帧超限才判「移动」
+            self.bad += 1
+            if self.bad >= 2:
+                self.ref, self.hold, self.bad = c, 0.0, 0
+                return dict(state="moving", hold_s=0.0, center=self.center)
+            return dict(state="holding" if self.hold > 0 else "moving", hold_s=self.hold,
+                        center=self.center)
+        self.bad = 0
+        self.ref = 0.7 * self.ref + 0.3 * c                      # 平滑参照，避免慢漂累积误判
+        self.hold += min(dt, 0.5)
+        state = "ready" if self.hold >= self.hold_s else "holding"
+        return dict(state=state, hold_s=self.hold, center=self.center)

@@ -1,0 +1,295 @@
+--- a/assemvision/pipeline.py	2026-12-03 16:36:27.241498700 +0800
++++ b/assemvision/pipeline.py	2026-12-03 16:44:55.460896300 +0800
+@@ -590,8 +590,13 @@
+         self._auto_height_tick(frame, seg, stamp, generation, done)
+ 
+     def _auto_height_tick(self, frame, seg, stamp, generation, done):
+-        """顶盖高度：2/4 之后到 4/4，主界面出小框，顶盖盖满小框并保持即测高。"""
+-        from .ui.auto_inspect import green_fraction
++        """顶盖高度（B深度自动化 2026-12-03）：不再要求操作者把顶盖放进固定小框。
++
++        到 4/4 后：A 的零件掩膜里装配体在场 + 手已移出画面 + 位置静止满 hold_seconds，
++        自动触发多帧深度采集，在彩色图里自动定位顶盖椭圆并测环形参考面高度。
++        装配体放在画面任何位置都可以；找不到/不稳定/空洞 → 未知，不用历史位置。
++        """
++        from .core.depth import PartSettleGate
+         stage = next((s for s in self.integration.stages
+                       if s.get('mode') == 'height' and s.get('auto_zone')), None)
+         if stage is None:
+@@ -599,20 +604,18 @@
+         if getattr(self, '_auto_height_cfg', None) is None:
+             cfg = load_config(str(Path(__file__).resolve().parents[1] / 'config/auto_height.yaml'))
+             self._auto_height_cfg = dict(cfg.data)
++            self._auto_height_gate = PartSettleGate(hold_s=float(cfg['hold_seconds']))
+             self._auto_height_armed = None
+-            self._auto_height_hold = 0.0
+-            self._auto_height_last = 0.0
+             self._auto_height_busy = False
+-            # ★ 必须先看到小框是空的，再等工件盖满，避免工件早就在框里时秒测。
+-            self._auto_height_seen_empty = False
+             self._auto_height_retry = 0
+             self._auto_height_blocked = False
+         cfg = self._auto_height_cfg
+-        zone = tuple(int(v) for v in cfg['target_zone'])
++        keep = float(cfg['hold_seconds'])
++        shape = frame.left.shape[:2] if frame is not None and frame.left is not None else (480, 640)
++        default_zone = [shape[1] // 2 - 40, shape[0] // 2 - 40, 80, 80]
+         if getattr(self, '_auto_height_blocked', False):
+             with self.sh.lock:
+-                self._auto_ui = dict(zone=list(zone), progress=None,
+-                                     hold=float(cfg['hold_seconds']),
++                self._auto_ui = dict(zone=default_zone, progress=None, hold=keep,
+                                      message='连续3次未通过：请检查后按 R 复位',
+                                      ok=False, stage=stage['label'], color='warn')
+             return
+@@ -621,8 +624,7 @@
+         if (not force and (not self.sequence.started or done != int(stage['at_step'])
+                            or result.get('ok') or self.c_error)) or self.c_error:
+             self._auto_height_armed = None
+-            self._auto_height_hold = 0.0
+-            self._auto_height_seen_empty = False
++            self._auto_height_gate.reset()
+             self._auto_height_retry = 0
+             self._auto_height_blocked = False
+             return
+@@ -632,93 +634,102 @@
+         remaining = float(cfg['arm_delay_seconds']) - (now - self._auto_height_armed)
+         if remaining > 0:
+             with self.sh.lock:
+-                self._auto_ui = dict(zone=list(zone), progress=None,
+-                                     hold=float(cfg['hold_seconds']),
++                self._auto_ui = dict(zone=default_zone, progress=None, hold=keep,
+                                      message='顶盖检测 %.1f s 后开始' % remaining,
+                                      ok=False, stage=stage['label'], color='warn')
+             return
+-        if frame is None or frame.left is None:
++        if frame is None or frame.left is None or seg is None:
+             return
+-        cover = green_fraction(frame.left, zone, cfg)
+-        # ★ 框可能比顶盖略大，不能要求整框都非绿；看中心 1/2 区域是不是金属。
+-        zx, zy, zw, zh = zone
+-        inner = (zx + zw // 4, zy + zh // 4, max(4, zw // 2), max(4, zh // 2))
+-        center_green = green_fraction(frame.left, inner, cfg)
+-        present = center_green <= 0.35 and cover <= 0.75
+-        # ★ 2026-11-05 用户要求：手要**完全离开画面**，再保持满 hold 秒才测。
++        part = np.asarray(seg.metal_mask, bool) | np.asarray(seg.brass_mask, bool)
++        if part.shape != frame.left.shape[:2]:
++            return                                   # 掩膜与原图尺寸不一致：不猜，不放行
+         glove_px = 0
+-        if seg is not None and getattr(seg, 'glove_mask', None) is not None:
+-            gm = seg.glove_mask
+-            if gm.shape[:2] == frame.left.shape[:2]:
+-                glove_px = int(np.count_nonzero(gm))
+-        if glove_px > 20:
+-            self._auto_height_hold = 0.0
+-            with self.sh.lock:
+-                self._auto_ui = dict(zone=list(zone), progress=0.0,
+-                                     hold=float(cfg['hold_seconds']),
+-                                     message='请把手完全移出画面，再保持 %.1f 秒' % float(cfg['hold_seconds']),
+-                                     ok=False, stage=stage['label'], color='warn')
+-            return
++        if getattr(seg, 'glove_mask', None) is not None and seg.glove_mask.shape[:2] == frame.left.shape[:2]:
++            glove_px = int(np.count_nonzero(seg.glove_mask))
++        if self._auto_height_busy:
++            return
++        gate = self._auto_height_gate.update(part, glove_px, now,
++                                             gray=cv2.cvtColor(frame.left, cv2.COLOR_BGR2GRAY))
++        zone = default_zone
++        if gate.get('center') is not None:
++            cx, cy = gate['center']
++            zone = [int(cx) - 30, int(cy) - 30, 60, 60]
++        message = {'hand': '请把手完全移出画面',
++                   'absent': '请把装好的顶盖放到绿垫上（任意位置）',
++                   'moving': '请保持静止',
++                   'holding': '已识别，保持 %.1f / %.1f s' % (min(gate['hold_s'], keep), keep),
++                   'ready': '正在测量…'}[gate['state']]
+         if getattr(self, '_auto_dbg_t', 0) + 1.0 < now:
+             self._auto_dbg_t = now
+-            print('[auto-height] step=%d green=%.2f center=%.2f present=%s hold=%.2f frame=%s'
+-                  % (int(stage['at_step']), cover, center_green, present,
+-                     getattr(self, '_auto_height_hold', 0.0), frame.index), flush=True)
+-        keep = float(cfg['hold_seconds'])
+-        # ★ cover 是 绿垫占比：绿多 = 空；这里之前把含义写反了。
+-        if cover >= 0.5:
+-            self._auto_height_seen_empty = True
+-        if present and (self._auto_height_retry == 0 or self._auto_height_seen_empty):
+-            dt = max(0.0, now - self._auto_height_last) if self._auto_height_last else 0.0
+-            self._auto_height_hold += min(dt, 0.5)
+-        else:
+-            self._auto_height_hold = 0.0
+-        self._auto_height_last = now
+-        message = '请把装好的顶盖放进小框'
+-        if not self._auto_height_seen_empty:
+-            message = '小框被占住了：请先把工件移开，再放进小框'
+-        elif center_green > 0.35:
+-            message = '请把小框对准顶盖中心（框里还是绿垫）'
+-        elif self._auto_height_hold > 0:
+-            message = '已识别顶盖，保持 %.1f / %.1f s' % (min(self._auto_height_hold, keep), keep)
++            print('[auto-height] step=%d state=%s hold=%.2f center=%s frame=%s'
++                  % (int(stage['at_step']), gate['state'], gate['hold_s'], gate.get('center'),
++                     frame.index), flush=True)
+         with self.sh.lock:
+-            self._auto_ui = dict(zone=list(zone), progress=self._auto_height_hold,
+-                                 hold=keep, message=message, ok=False,
+-                                 stage=stage['label'], color='warn')
+-        if self._auto_height_hold < keep or self._auto_height_busy:
+-            return
+-        if not cfg.get('reference_calibrated'):
+-            with self.sh.lock:
+-                self._auto_ui = dict(zone=list(zone), progress=keep, hold=keep,
+-                                     message='顶盖已就位；参考面待标定（最后一步）',
+-                                     ok=False, stage=stage['label'], color='warn')
+-            self._auto_height_hold = 0.0
++            self._auto_ui = dict(zone=zone, progress=gate['hold_s'], hold=keep, message=message,
++                                 ok=False, stage=stage['label'], color='warn')
++        if gate['state'] != 'ready':
+             return
+         self._auto_height_busy = True
+-        threading.Thread(target=self._auto_height_measure,
+-                         args=(generation, stage, list(zone),
+-                               list(cfg['reference_rect'])), daemon=True).start()
++        threading.Thread(target=self._auto_height_measure, args=(generation, stage, zone),
++                         daemon=True).start()
+ 
+-    def _auto_height_measure(self, generation, stage, target, reference):
++    def _auto_height_measure(self, generation, stage, zone):
++        """多帧深度采集（每帧一次深度请求）→ 分割 → CapTracker 稳定定位 → 测高 → 交给 integration。"""
+         from .core.checks import EvidenceStamp
++        from .core.depth import CapTracker, apply_position_correction
+         try:
+-            request = dict(generation=generation, ready=threading.Event(), sample=None)
++            cap = dict(load_config(str(Path(__file__).resolve().parents[1]
++                                       / 'config/depth_auto_cap.yaml')).data).get('auto_cap', {})
++            tracker = CapTracker(frames=int(cap.get('frames', 15)), min_frames=int(cap.get('min_frames', 8)),
++                                 max_seed_spread_px=float(cap.get('max_seed_spread_px', 4.0)))
++            last, lo = None, np.array(self._auto_height_cfg['green_hsv_lower'], np.uint8)
++            hi = np.array(self._auto_height_cfg['green_hsv_upper'], np.uint8)
++            for _ in range(tracker.k):
++                request = dict(generation=generation, ready=threading.Event(), sample=None)
++                with self.sh.lock:
++                    if generation != self._e_generation:
++                        return
++                    self._integration_depth_request = request
++                request['ready'].wait(3.0)
++                with self.sh.lock:
++                    if self._integration_depth_request is request:
++                        self._integration_depth_request = None
++                    sample = request['sample']
++                    if generation != self._e_generation:
++                        return
++                if sample is None:                       # 超时：不再等，用已攒到的帧
++                    break
++                frame, captured_at = sample
++                if frame.left is None or frame.depth_points_mm is None or frame.scale != 1.0:
++                    continue
++                seg = self.segmenter.segment(frame.left, ts=frame.ts, scale=1.0)
++                part = np.asarray(seg.metal_mask, bool) | np.asarray(seg.brass_mask, bool)
++                green = cv2.inRange(cv2.cvtColor(frame.left, cv2.COLOR_BGR2HSV), lo, hi) > 0
++                tracker.add(frame.left, frame.depth_points_mm, part, green,
++                            np.asarray(seg.glove_mask, bool))
++                last = (frame, captured_at)
++            measured = tracker.stable() if last is not None else dict(
++                ok=False, height_mm=None, reason='深度请求超时或流程已复位')
++            corr = cap.get('position_correction', {}) or {}
++            if measured['ok'] and corr.get('enabled') is True:
++                model = dict(ok=True, coef=corr['coef'], terms=corr['terms'],
++                             feat_mean=corr['feat_mean'], image_size=corr['image_size'])
++                measured['height_uncorrected_mm'] = measured['height_mm']
++                measured['height_mm'] = apply_position_correction(
++                    measured['height_mm'], measured['center_px'], model)
++            if last is None:
++                with self.sh.lock:
++                    self.integration.reason = '待测：深度请求超时或流程已复位'
++                return
++            frame, captured_at = last
++            print('[auto-height] 测量 ok=%s height=%s center=%s frames=%s/%s reason=%s' % (
++                measured.get('ok'), measured.get('height_mm'), measured.get('center_px'),
++                measured.get('frames_valid'), measured.get('frames_used'), measured.get('reason')), flush=True)
+             with self.sh.lock:
+                 if generation != self._e_generation:
+                     return
+-                self._integration_depth_request = request
+-            request['ready'].wait(3.0)
+-            with self.sh.lock:
+-                if self._integration_depth_request is request:
+-                    self._integration_depth_request = None
+-                sample = request['sample']
+-                if sample is None or generation != self._e_generation:
+-                    self.integration.reason = '待测：深度请求超时或流程已复位'
+-                    return
+-                frame, captured_at = sample
+                 stamp = EvidenceStamp(frame.index, captured_at, frame.left.shape[:2])
+-                self.integration.measure(frame, stamp, reference, target, generation,
+-                                         stage=stage)
++                self.integration.accept_auto_height(frame, stamp, measured, generation, stage)
+                 self.integration.workflow.update(len(self.sequence.done),
+                                                  self.sequence.started,
+                                                  self.integration.results, self._e_generation,
+@@ -738,18 +749,17 @@
+                         message = '不合格 %.2f mm，请移开后重放（第 %d/3 次）' % (
+                             value, self._auto_height_retry)
+                     else:
+-                        message = '测量无效，请移开后重放（第 %d/3 次）' % self._auto_height_retry
+-                self._auto_ui = dict(zone=target, progress=float(
+-                    self._auto_height_cfg['hold_seconds']),
+-                    hold=float(self._auto_height_cfg['hold_seconds']),
+-                    message=message, ok=ok, stage=stage['label'],
+-                    color='ok' if ok else 'warn')
++                        message = '测量无效（%s），请移开后重放（第 %d/3 次）' % (
++                            str(measured.get('reason', ''))[:10], self._auto_height_retry)
++                self._auto_ui = dict(zone=zone, progress=float(self._auto_height_cfg['hold_seconds']),
++                                     hold=float(self._auto_height_cfg['hold_seconds']),
++                                     message=message, ok=ok, stage=stage['label'],
++                                     color='ok' if ok else 'warn')
+         except Exception as exc:                          # noqa: BLE001
+             self._c_fail('顶盖自动检测异常：' + repr(exc))
+         finally:
+             self._auto_height_busy = False
+-            self._auto_height_hold = 0.0
+-            self._auto_height_seen_empty = False
++            self._auto_height_gate.reset()
+ 
+     def _auto_length_tick(self, frame, seg, stamp, generation, done):
+         """单窗口自动长度检测：主界面画框 + 进度，进框短稳即测。"""
+--- a/assemvision/integration.py	2026-12-03 11:39:39.418340000 +0800
++++ b/assemvision/integration.py	2026-12-03 16:38:41.303755700 +0800
+@@ -265,6 +265,39 @@
+         self.reason = self.waiting_reason()
+         return result
+ 
++    def accept_auto_height(self, frame, stamp, measured, generation, stage):
++        """B自动化（2026-12-03）：接受多帧稳定定位后的顶盖高度（core.depth.CapTracker.stable）。
++
++        与 measure 的区别：不要人工参考/目标框，顶盖位置由彩色图里的顶盖椭圆自动给出，
++        参考面是环绕装配体的环形绿垫。无效（空洞/参考不足/不稳定）→ height_mm=None、ok=False，
++        绝不沿用历史位置；测量表面仍是 cap_region（相对绿垫的局部代表高度），不代表紧固合格。
++        """
++        step = int(stage['at_step'])
++        ok = bool(measured.get('ok')) and measured.get('height_mm') is not None
++        height = float(measured['height_mm']) if ok else None
++        conforms = (assess_height(height, stage['baseline_mm'], stage['tolerance_mm'],
++                                  stage['upper_limit_mm'])
++                    if ok and stage['accepted'] else None)
++        center = measured.get('center_px')
++        box = ([int(center[0]) - 12, int(center[1]) - 12, 24, 24] if center else None)
++        result = dict(measured, ok=ok, height_mm=height, frame_index=stamp.index,
++                      captured_at=stamp.captured_at, generation=generation,
++                      association='auto_cap_ellipse',
++                      stage=stage['name'], stage_label=stage['label'], step=step,
++                      reference_rect=None, target_rect=box,
++                      baseline_accepted=stage['accepted'], baseline_source_accepted=False,
++                      baseline_height_mm=stage['baseline_mm'],
++                      height_tolerance_mm=stage['tolerance_mm'], height_conforms=conforms,
++                      height_min_mm=stage['min_mm'], height_max_mm=stage['max_mm'],
++                      upper_limit_mm=stage['upper_limit_mm'],
++                      assessment_scope='仅自动定位的%s局部高度(cap_region)；不代表紧固或整机合格' % stage['label'],
++                      scope='多帧稳定定位后的顶盖椭圆测区；不证明后续帧仍在同一位置')
++        self.results[stage['name']] = result
++        self.result = result
++        self.measurement = (frame, copy.deepcopy(result))
++        self.reason = self.waiting_reason()
++        return result
++
+     def measure_length(self, frame, stamp, target, generation, stage=None,
+                        mask=None, mm_per_px=None):
+         """★ 2026-10-29：横放件的**长度**（2D 轮廓），完全不依赖深度。
