@@ -1,0 +1,4 @@
+== 整链1280 ui封顶15
+RESULT {"W": 1280, "H": 720, "mode": "asis", "ui_fps_cap": 15, "secs": 35.3, "ui_calls_per_s": 13.3, "distinct_frames_per_s": 8.4, "recog_frames_per_s": 0.9, "cpu_pct": 68.7, "temp": 56.478, "cam_fps": null, "n_render": 460, "render_ms_p95": 91.4, "build_ms_mean": 1.5, "render_ms_mean": 46.4}
+== 整链1280 ui封顶30
+RESULT {"W": 1280, "H": 720, "mode": "asis", "ui_fps_cap": 30, "secs": 49.3, "ui_calls_per_s": 18.9, "distinct_frames_per_s": 5.3, "recog_frames_per_s": 0.6, "cpu_pct": 70.2, "temp": 60.861, "cam_fps": null, "n_render": 910, "render_ms_p95": 80.7, "build_ms_mean": 1.9, "render_ms_mean": 36.9}
