@@ -139,7 +139,7 @@ class Integration:
         if self.height_accepted:
             lines.extend(['上限：%.3f mm（含）' % self.height_max,
                           '下限：%.3f mm（含）' % self.height_min])
-        lines.extend(['紧固性：队友负责', '安装等其他质量：未验证'])
+        lines.extend(['紧固性：未检测', '安装等其他质量：未验证'])
         state.detail = lines + state.detail
         state.stats['B基线'] = '仅受控高度接受' if self.height_accepted else '未接受'
         state.stats['测量模式'] = '单帧人工关联'

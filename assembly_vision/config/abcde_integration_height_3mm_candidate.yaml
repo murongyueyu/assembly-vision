@@ -6,10 +6,11 @@ sequence_sha256: 444c0128dcb20fff07e7ea50e62749ea2298e4ef9f6057fa85af6080c56fbc2
 native_reference: ../../ai_测试工具/B模块深度/20261018_full_baseline_03/camera.native-depth.json
 native_reference_sha256: be932cd53865d0abd224f0c2ffb7493c061316b87a34ab91a81d358a99888621
 association: manual_same_frame_cap_region
+# ★ 2026-12-03 用户改判：顶盖高度容差±1mm（误差全部<1mm即合格），取代±3与上限68.5；
+#   基线仍取B源文件68.025114mm→范围67.025～69.025（Pi版用卡尺68.06±1，差0.035mm）。
 height_assessment:
   enabled: true
   scope: manual_same_frame_cap_region
-  tolerance_mm: 3.0
-  max_tolerance_mm: 3.0
-  upper_limit_mm: 68.5
+  tolerance_mm: 1.0
+  max_tolerance_mm: 1.0
   authorization: 用户指定高度上限68.5mm，保留原下限；仅高度项，紧固性另行处理

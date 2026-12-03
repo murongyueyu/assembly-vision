@@ -2,6 +2,8 @@
 """集成编排回归：真实入口绑定、四步门禁、B单帧选区和质量未知。"""
 import copy
 import json
+import threading
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -14,11 +16,71 @@ from assemvision.config import Config, load_config
 from assemvision.core.checks import EvidenceStamp
 from assemvision.core.part_tracker import TrackState
 from assemvision.core.tray_observer import TrayObserver
-from assemvision.pipeline import Pipeline
+from assemvision.pipeline import Pipeline, Shared
 from assemvision.integration import Integration, assess_height
 from assemvision.ui.base import UIState
 from assemvision.types import Frame
 from test_prestart_integration import fixture, ROOT
+
+
+def demand_capture(cam):
+    """真实采集线程按需交付一次新同帧深度，不复用旧彩色或跨复位帧。"""
+    for mode in ('valid', 'missing', 'reset'):
+        pipe = Pipeline.__new__(Pipeline)
+        pipe.sh = Shared()
+        pipe.sh.lock = threading.RLock()
+        pipe.cam, pipe.c_max_age_s = cam, 1.
+        pipe.c_error, pipe._e_generation = '', 0
+        pipe._integration_depth_request = None
+        pipe.integration = Integration(str(ROOT/'config/abcde_integration_height_3mm_candidate.yaml'), cam)
+        pipe.sequence = SimpleNamespace(started=True, done=list(range(4)), order=list(range(4)))
+        image = np.zeros((480,640,3), 'uint8')
+        old = Frame(1, 1., left=image)
+        now = time.monotonic()
+        pipe._d_snapshot = (old, SimpleNamespace(stamp=EvidenceStamp(1,now,(480,640))), None, {}, None)
+        yy, xx = np.mgrid[:480,:640]
+        xyz = np.stack([xx,yy,np.full_like(xx,440)],axis=-1).astype('float32')
+        xyz[300:320,300:320,2] = 372
+        calls, delivered = [], []
+        normal = threading.Event()
+        def read(want_full=False):
+            calls.append(want_full)
+            time.sleep(.005)
+            frame = Frame(len(calls)+1,float(len(calls)),left=image.copy())
+            if want_full:
+                if mode != 'missing':
+                    frame.depth_points_mm = xyz.copy()
+                    frame.depth_profile = copy.deepcopy(pipe.integration.camera.get('native_depth.profile'))
+                delivered.append(frame)
+                if mode == 'reset':
+                    pipe._e_generation += 1
+            else:
+                normal.set()
+            return frame
+        pipe.source = SimpleNamespace(read=read)
+        thread = threading.Thread(target=pipe._c_acq_loop)
+        pipe._threads = [thread]
+        thread.start()
+        try:
+            assert normal.wait(1.) and not any(calls)
+            with patch('assemvision.pipeline.cv2.selectROI', side_effect=[(20,20,100,100),(300,300,20,20)]), \
+                 patch('assemvision.pipeline.cv2.destroyWindow'):
+                pipe.inspect_integration()
+            assert calls.count(True) == 1
+            if mode == 'valid':
+                assert pipe.integration.result['height_conforms'] is True
+                measured_frame = pipe.integration.measurement[0]
+                assert np.array_equal(measured_frame.left, delivered[0].left)
+                assert np.array_equal(measured_frame.depth_points_mm, delivered[0].depth_points_mm)
+                assert pipe.integration.result['frame_index'] != old.index
+                assert pipe.integration.result['frame_index'] == delivered[0].index
+            else:
+                assert pipe.integration.result is None
+            assert pipe._integration_depth_request is None
+        finally:
+            pipe.sh.quit = True
+            thread.join(1.)
+            assert not thread.is_alive()
 
 
 def main():
@@ -128,7 +190,23 @@ def main():
         assert set(render.call_args.kwargs['actions']) == {'reset','inspect'}
     # 用户追加授权：仅人工确认顶盖的高度项采用±3mm，原B文件仍未接受。
     accepted_path = ROOT/'config/abcde_integration_height_3mm_candidate.yaml'
-    accepted = Integration(str(accepted_path), cam)
+    # ★ 2026-12-03 用户改判：正式候选配置容差±1mm、不再设上限68.5。
+    cap1 = Integration(str(accepted_path), cam)
+    cap1_base = cap1.camera.get('native_depth.baseline_height_mm')
+    assert cap1.height_accepted and cap1.height_tolerance == 1. and cap1.height_upper_limit is None
+    assert abs(cap1.height_max-(cap1_base+1.)) < 1e-9
+    for height, expected in ((cap1_base+.999,True),(cap1_base+1.,True),(cap1_base+1.001,False),
+                             (cap1_base-1.001,False),(cap1_base+3.,False),(None,None)):
+        assert assess_height(height,cap1_base,cap1.height_tolerance,cap1.height_upper_limit) is expected, height
+    # 以下上限机制回归仍用原±3/68.5：由正式配置派生的临时副本构造，不再依赖正式配置取值。
+    legacy_settings = copy.deepcopy(cap1.settings)
+    legacy_settings['height_assessment'].update(tolerance_mm=3.,max_tolerance_mm=3.,upper_limit_mm=68.5)
+    for key in ('sequence','native_reference'):
+        legacy_settings[key] = str((accepted_path.parent/legacy_settings[key]).resolve())
+    legacy_dir = TemporaryDirectory()
+    legacy_path = Path(legacy_dir.name)/'legacy_3mm.json'
+    legacy_path.write_text(json.dumps(legacy_settings,ensure_ascii=False),encoding='utf-8')
+    accepted = Integration(str(legacy_path), cam)
     assert accepted.height_accepted and accepted.height_tolerance == 3.
     assert accepted.height_upper_limit == 68.5 and accepted.height_max == 68.5
     assert accepted.camera.get('native_depth.height_tolerance_mm') == 3.
@@ -138,7 +216,7 @@ def main():
     state = UIState(level='ok',step=4,total=4)
     accepted.decorate(state,True)
     assert state.level == 'ok' and '高度合格' in state.title
-    assert any('紧固性：队友负责' in line for line in state.detail)
+    assert any('紧固性：未检测' in line for line in state.detail)
     assert any('上限：68.500 mm' in line for line in state.detail)
     assert not any('容差：±3' in line for line in state.detail)
     baseline = accepted.camera.get('native_depth.baseline_height_mm')
@@ -203,4 +281,36 @@ def main():
                 pass
             else:
                 raise AssertionError('无效上限未拒绝')
-    print('ABCDE：冻结绑定、同帧四步、原生深度接线、人工快照关联、质量未知及复位通过')
+    demand_capture(cam)
+    pi_pipe = Pipeline(cam, wp, load_config(str(ROOT/'config/calibration.yaml')),
+                       source_override='images', path_override=str(ROOT/'data/synthetic_seq'),
+                       integration_path=str(ROOT/'config/abcde_integration_pi_functional_candidate.yaml'))
+    assert pi_pipe.c_max_age_s == 3.
+    assert pi_pipe.d_settings['freshness']['max_gap_s'] == 3.
+    assert pi_pipe.sequence.detector.max_gap == pi_pipe.sequence.detector.max_age == 3.
+    assert pi_pipe.identity.confirmation.max_gap == 3.
+    assert pi_pipe.identity.confirmation.frames == real.identity.confirmation.frames == 7
+    assert pi_pipe.identity.confirmation.min_score == real.identity.confirmation.min_score == .85
+    assert real.identity.confirmation.max_gap == .25 and real.c_max_age_s == 1.
+    assert pi_pipe.integration.height_upper_limit is None and pi_pipe.integration.height_tolerance == 1.
+    assert any('Pi功能联调' in x for x in pi_pipe.build_ui_state().detail)
+    pi_pipe.stop()
+    performance = Pipeline(cam, wp, load_config(str(ROOT/'config/calibration.yaml')),
+                          source_override='images', path_override=str(ROOT/'data/synthetic_seq'),
+                          integration_path=str(ROOT/'config/abcde_integration_pi_performance_candidate.yaml'))
+    assert performance.observer.workers == 4
+    assert performance.deployment_runtime == dict(observer_workers=4,opencv_threads=1,ui_fps=8,
+                                                correlation_backend='box_sum_cached')
+    assert performance.observer.correlation_backend == 'box_sum_cached'
+    assert performance.identity.confirmation.min_score == .85
+    assert performance.identity.confirmation.frames == 7
+    assert performance.integration.height_upper_limit is None and performance.integration.height_tolerance == 1.
+    with patch.object(app, 'Pipeline', return_value=performance), \
+         patch.object(app, 'make_renderer', return_value=renderer), \
+         patch.object(performance, 'start'), patch.object(performance, 'stop'), \
+         patch('cv2.setNumThreads') as thread_setting:
+        assert app.main(['--integration',path,'--windowed','--max-frames','2']) == 0
+        thread_setting.assert_called_once_with(1)
+    performance.stop()
+    assert performance.observer._executor is None
+    print('ABCDE：冻结绑定、同帧四步、按需深度/复位拒绝、人工快照关联、质量未知通过')
