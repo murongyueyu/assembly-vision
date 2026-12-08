@@ -26,7 +26,11 @@ from assemvision.imgio import imread_safe, imwrite_safe  # noqa: E402
 from assemvision.core import spoke_check as sc         # noqa: E402
 
 EXPECT = {"full": (sc.COMPLETE, 0), "miss1": (sc.INCOMPLETE, 1),
-          "miss2adj": (sc.INCOMPLETE, 2), "miss2gap": (sc.INCOMPLETE, 2), "glove": ("遮挡", None)}
+          "miss2adj": (sc.INCOMPLETE, 2), "miss2gap": (sc.INCOMPLETE, 2),
+          "miss2gap1": (sc.INCOMPLETE, 2), "miss2gap2": (sc.INCOMPLETE, 2),
+          "miss2opp": (sc.INCOMPLETE, 2), "miss3": (sc.INCOMPLETE, 3),
+          "glove": ("遮挡", None)}
+# 验证集（val1，2026-12-08）标签形如 full-front_03：组 = 「-」前的部分，面 = 「-」后的部分
 
 
 def hough_seed(bgr, win):
@@ -48,6 +52,7 @@ def main() -> int:
     ap.add_argument("--out", required=True)
     ap.add_argument("--win", default="220,200,400,360", help="种子搜索窗口 x0,y0,x1,y1（像素）")
     ap.add_argument("--workpiece", default=str(ROOT / "config" / "workpiece.yaml"))
+    ap.add_argument("--set-name", default="开发集", help="开发集 / 验证集（只影响末行说明）")
     ap.add_argument("--spoke-cfg", default=str(ROOT / "config" / "spoke_check.yaml"))
     a = ap.parse_args()
     p = sc.load_params(load_config(a.spoke_cfg), load_config(a.workpiece))
@@ -63,7 +68,7 @@ def main() -> int:
         im = imread_safe(f)
         seed = hough_seed(im, win)
         r = sc.check_spokes(im, seed, p) if seed else sc.SpokeCheckResult(status=sc.UNKNOWN, reason="无种子")
-        exp_status, exp_n = EXPECT.get(grp, ("?", None))
+        exp_status, exp_n = EXPECT.get(grp.split("-")[0], ("?", None))
         if exp_status == "遮挡":
             ok = r.status == sc.UNKNOWN or r.status == sc.COMPLETE   # 遮挡帧不得报缺
             verdict = "符合" if ok else "★误报缺"
@@ -94,7 +99,9 @@ def main() -> int:
         w.writeheader()
         w.writerows(rows)
     n_ok = sum(r["verdict"] == "符合" for r in rows)
-    print("符合 %d / %d（开发集，阈值在这批图上定的，不是准确率）" % (n_ok, len(rows)))
+    note = ("阈值在这批图上定的，不是准确率" if a.set_name == "开发集"
+            else "阈值未在这批图上调过；小样本，不是总体准确率")
+    print("符合 %d / %d（%s，%s）" % (n_ok, len(rows), a.set_name, note))
     return 0
 
 
