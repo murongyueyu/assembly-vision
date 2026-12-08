@@ -10,7 +10,7 @@ $ErrorActionPreference = 'Stop'
 $env:PYTHONIOENCODING = 'utf-8'
 $demoRoot = $PSScriptRoot
 $repoRoot = Split-Path -Parent $demoRoot
-$pythonExe = 'D:\miniconda\envs\yolov11\python.exe'
+$pythonExe = 'D:\02_DevTools\Python\miniconda\envs\yolov11\python.exe'
 $demoVideo = Join-Path $demoRoot 'D-prestart-demo.mp4'
 
 if ($Replay) {
@@ -22,7 +22,7 @@ if ($Replay) {
 }
 
 if (-not (Test-Path -LiteralPath $pythonExe -PathType Leaf)) {
-    throw 'Required Python was not found: D:\miniconda\envs\yolov11\python.exe'
+    throw "Required Python was not found: $pythonExe"
 }
 Write-Host 'D prestart demo: correct slots -> missing/wrong part -> glove occlusion -> recovery.'
 Write-Host 'Parts show their current contours; the glove shows a rectangle only.'

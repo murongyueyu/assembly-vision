@@ -16,7 +16,7 @@
 | d435_fps_ceiling.py | 纯读帧速率测量，避免显示/写图影响计时 |
 | sweep_camera_controls.py | 在工位明确需要时扫描曝光/白平衡，不作为离线调参替代 |
 
-在仓库根目录用D:\miniconda\envs\yolov11\python.exe运行。相机工具需SDK、USB3及普通桌面终端；用户不在工位时只运行已有原图离线评测。
+在仓库根目录用D:\02_DevTools\Python\miniconda\envs\yolov11\python.exe运行。相机工具需SDK、USB3及普通桌面终端；用户不在工位时只运行已有原图离线评测。
 
 ## 数据与归属
 

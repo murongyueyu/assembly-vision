@@ -32,7 +32,7 @@
 在仓库根目录的PowerShell中运行：
 
 ```powershell
-$py = 'D:\miniconda\envs\yolov11\python.exe'
+$py = 'D:\02_DevTools\Python\miniconda\envs\yolov11\python.exe'
 & $py 'assembly_vision/tests/run_all.py'
 ```
 

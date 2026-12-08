@@ -16,7 +16,7 @@
 从仓库根目录的PowerShell使用指定环境：
 
 ```powershell
-$py = 'D:\miniconda\envs\yolov11\python.exe'
+$py = 'D:\02_DevTools\Python\miniconda\envs\yolov11\python.exe'
 & $py 'assembly_vision/tests/run_all.py'
 Push-Location 'assembly_vision'
 & $py app.py --source images --path data/synthetic_seq --calibration config/calibration.synthetic.yaml --no-ui --max-frames 200

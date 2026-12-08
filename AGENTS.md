@@ -71,10 +71,10 @@
 
 ### 2.1 运行环境
 
-- 必须用 **`D:\miniconda\envs\yolov11\python.exe`**
-  （Python 3.11.9、**OpenCV 5.0.0**、numpy 2.2.6、**pyrealsense2 2.59.1**、PyYAML）。
-  路径里有中文，命令里加引号。
-- **不要用** `D:\miniconda\python.exe`（OpenCV 4.12：同一台相机只有 4.5fps）、
+- 必须用 **`D:\02_DevTools\Python\miniconda\envs\yolov11\python.exe`**
+  （Python 3.11.9、**OpenCV 5.0.0**、numpy 2.2.6、**pyrealsense2 2.59.1**、PyYAML；2026-12-08 复核）。
+  路径里有中文，命令里加引号。旧文档里的 `D:\miniconda\...` 已失效（miniconda 已迁到 `D:\02_DevTools\Python\`）。
+- **不要用** base 解释器 `D:\02_DevTools\Python\miniconda\python.exe`（OpenCV 4.12：同一台相机只有 4.5fps）、
   **不要用 DSH 自带运行时**（没有 cv2）。
 - 快捷方式 `assembly_vision/run_calib.ps1 c1|c2|c3|live|eyes|app`（自动切目录 + 用对解释器）。
   它是 **UTF-16LE**：要改只能用 `Encoding::Unicode` 读写，改完跑 `[Parser]::ParseFile()`。

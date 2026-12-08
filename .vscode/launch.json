@@ -7,7 +7,7 @@
       "request": "launch",
       "program": "${workspaceFolder}\\ai_测试工具\\live_site_debug.py",
       "cwd": "${workspaceFolder}\\ai_测试工具",
-      "python": "D:\\miniconda\\envs\\yolov11\\python.exe",
+      "python": "D:\\02_DevTools\\Python\\miniconda\\envs\\yolov11\\python.exe",
       "console": "integratedTerminal",
       "justMyCode": false,
       "env": {
@@ -24,7 +24,7 @@
         "after_lock"
       ],
       "cwd": "${workspaceFolder}\\ai_测试工具",
-      "python": "D:\\miniconda\\envs\\yolov11\\python.exe",
+      "python": "D:\\02_DevTools\\Python\\miniconda\\envs\\yolov11\\python.exe",
       "console": "integratedTerminal",
       "justMyCode": false,
       "env": {
@@ -43,7 +43,7 @@
         "640x480,1280x720"
       ],
       "cwd": "${workspaceFolder}\\ai_测试工具",
-      "python": "D:\\miniconda\\envs\\yolov11\\python.exe",
+      "python": "D:\\02_DevTools\\Python\\miniconda\\envs\\yolov11\\python.exe",
       "console": "integratedTerminal",
       "justMyCode": false,
       "env": {
@@ -56,7 +56,7 @@
       "request": "launch",
       "program": "${workspaceFolder}\\ai_测试工具\\seg_gamut_report.py",
       "cwd": "${workspaceFolder}\\ai_测试工具",
-      "python": "D:\\miniconda\\envs\\yolov11\\python.exe",
+      "python": "D:\\02_DevTools\\Python\\miniconda\\envs\\yolov11\\python.exe",
       "console": "integratedTerminal",
       "justMyCode": false,
       "env": {
@@ -77,7 +77,7 @@
         "${workspaceFolder}\\ai_测试工具\\工位帧\\样张"
       ],
       "cwd": "${workspaceFolder}\\assembly_vision",
-      "python": "D:\\miniconda\\envs\\yolov11\\python.exe",
+      "python": "D:\\02_DevTools\\Python\\miniconda\\envs\\yolov11\\python.exe",
       "console": "integratedTerminal",
       "justMyCode": false,
       "env": {
@@ -90,7 +90,7 @@
       "request": "launch",
       "program": "${workspaceFolder}\\assembly_vision\\tools\\preview.py",
       "cwd": "${workspaceFolder}\\assembly_vision",
-      "python": "D:\\miniconda\\envs\\yolov11\\python.exe",
+      "python": "D:\\02_DevTools\\Python\\miniconda\\envs\\yolov11\\python.exe",
       "console": "integratedTerminal",
       "justMyCode": false,
       "env": {
@@ -103,7 +103,7 @@
       "request": "launch",
       "program": "${workspaceFolder}\\assembly_vision\\tools\\part_track_demo.py",
       "cwd": "${workspaceFolder}\\assembly_vision",
-      "python": "D:\\miniconda\\envs\\yolov11\\python.exe",
+      "python": "D:\\02_DevTools\\Python\\miniconda\\envs\\yolov11\\python.exe",
       "console": "integratedTerminal",
       "justMyCode": false,
       "env": {
@@ -116,7 +116,7 @@
       "request": "launch",
       "program": "${workspaceFolder}\\assembly_vision\\tests\\run_all.py",
       "cwd": "${workspaceFolder}\\assembly_vision",
-      "python": "D:\\miniconda\\envs\\yolov11\\python.exe",
+      "python": "D:\\02_DevTools\\Python\\miniconda\\envs\\yolov11\\python.exe",
       "console": "integratedTerminal",
       "justMyCode": false,
       "env": {
@@ -133,7 +133,7 @@
         "440"
       ],
       "cwd": "${workspaceFolder}\\ai_测试工具",
-      "python": "D:\\miniconda\\envs\\yolov11\\python.exe",
+      "python": "D:\\02_DevTools\\Python\\miniconda\\envs\\yolov11\\python.exe",
       "console": "integratedTerminal",
       "justMyCode": false,
       "env": {
@@ -146,7 +146,7 @@
       "request": "launch",
       "program": "${workspaceFolder}\\ai_测试工具\\sweep_camera_controls.py",
       "cwd": "${workspaceFolder}\\ai_测试工具",
-      "python": "D:\\miniconda\\envs\\yolov11\\python.exe",
+      "python": "D:\\02_DevTools\\Python\\miniconda\\envs\\yolov11\\python.exe",
       "console": "integratedTerminal",
       "justMyCode": false,
       "env": {
