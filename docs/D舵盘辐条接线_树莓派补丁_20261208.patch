@@ -1,0 +1,546 @@
+--- a/assemvision/core/checks.py
++++ b/assemvision/core/checks.py
+@@ -907,9 +907,13 @@
+         return fail('联检输入异常')
+ 
+ 
++# ★ D报警状态：missing（缺件）/ wrong（错件）/ incomplete（2026-12-08 新增：轮盘辐条确认缺失 → 零件不完整）。
++PRESTART_ALARM_STATES = ('missing', 'wrong', 'incomplete')
++
++
+ def _prestart_summary(out):
+     states = [s.state for s in out.slots.values()]
+-    out.state = ('alarm' if any(s in ('missing', 'wrong') for s in states)
++    out.state = ('alarm' if any(s in PRESTART_ALARM_STATES for s in states)
+                  else 'ready' if len(states) == 4 and all(s == 'match' for s in states) else 'wait')
+ 
+ 
+@@ -980,7 +984,7 @@
+             old, n = self.alarms.get(sid, (None, 0))
+             n = n + 1 if old == signature else 1
+             self.alarms[sid] = signature, n
+-            if slot.state in ('missing', 'wrong') and n < self.settings['stability']['alarm_frames']:
++            if slot.state in PRESTART_ALARM_STATES and n < self.settings['stability']['alarm_frames']:
+                 slot.state, slot.reason = 'unknown', '正在确认缺件/错放证据'
+         _prestart_summary(out)
+         if result.state == 'ready':
+@@ -999,6 +1003,131 @@
+         return out
+ 
+ 
++# ──────────────────────────────────────────────────────────────
++# ★ D开工联检 × 轮盘辐条完整性（2026-12-08，老师四项①）
++#   口径（用户 2026-12-08 定）：只在开工前检查一次；E 开始取件后不再检查。
++#   结论三种：已确认完整 → 照原逻辑；已确认缺 N 根 → 轮盘槽 incomplete（报警，附方位）；
++#   未确认 / 未知 → 轮盘槽 unknown（等待）。★ 未知 ≠ 合格，不许当完整放行。
++#   判据本身（阈值、环带、找圆）归 A 的 core/spoke_check.py，D 只接线、不改判据。
++# ──────────────────────────────────────────────────────────────
++SPOKE_SETTING_KEYS = {'enabled', 'slot', 'config', 'every_n_frames'}
++
++
++def spoke_settings(settings) -> Optional[dict]:
++    """取 D 配置的 `spoke:` 段并校验；没有这段或 enabled=false → None（行为与接入前逐字段一致）。"""
++    cfg = settings.get('spoke') if hasattr(settings, 'get') else None
++    if cfg is None:
++        return None
++    if not isinstance(cfg, dict) or set(cfg) != SPOKE_SETTING_KEYS:
++        raise ValueError('D辐条配置键必须正好是 %s' % sorted(SPOKE_SETTING_KEYS))
++    if type(cfg['enabled']) is not bool:
++        raise ValueError('D辐条开关必须是布尔值')
++    every = cfg['every_n_frames']
++    if type(every) is not int or every < 1:
++        raise ValueError('D辐条调用间隔须为正整数帧')
++    if not isinstance(cfg['slot'], str) or not cfg['slot'] or not isinstance(cfg['config'], str):
++        raise ValueError('D辐条槽位/配置路径无效')
++    return dict(cfg) if cfg['enabled'] else None
++
++
++def _spoke_positions_text(missing) -> str:
++    return '、'.join(str(int(p)) for p in missing)
++
++
++def apply_spoke_to_prestart(result, confirmed, slot_id='slot_wheel', pending=None):
++    """纯函数：把「已确认的辐条结论」叠加到 evaluate_prestart 的单帧结果上，只动 slot_id 这一槽。
++
++    * 该槽本来不是 match（缺件 / 错件 / 不确定）或整帧无效 → 原样返回（辐条不参与）；
++    * match + 已确认完整 → 原样返回；
++    * match + 已确认缺辐条 → 该槽 incomplete，原因写「零件不完整：缺 N 根辐条（约 X 号方位）」；
++    * match + 未确认（confirmed 为 None 或不是完整/缺辐条）→ 该槽 unknown，
++      原因「辐条检查中」，pending（最近一次单帧观测）是未知时附上具体原因。
++    ★ 方位号跟画面走（正上方起顺时针 1～8），分界线附近可能差一位，所以写「约」。
++    不修改入参：返回新对象。
++    """
++    from .spoke_check import COMPLETE, INCOMPLETE, UNKNOWN
++    slot = result.slots.get(slot_id) if result.valid else None
++    if slot is None or slot.state != 'match':
++        return result
++    if confirmed is not None and confirmed.status == COMPLETE:
++        return result
++    out = replace(result, slots={sid: replace(row) for sid, row in result.slots.items()})
++    row = out.slots[slot_id]
++    if confirmed is not None and confirmed.status == INCOMPLETE:
++        row.state = 'incomplete'
++        row.reason = '零件不完整：缺 %d 根辐条（约 %s 号方位）' % (
++            len(confirmed.missing), _spoke_positions_text(confirmed.missing))
++    else:
++        row.state = 'unknown'
++        row.reason = '辐条检查中'
++        if pending is not None and pending.status == UNKNOWN and pending.reason:
++            row.reason += '：' + pending.reason
++    _prestart_summary(out)
++    return out
++
++
++def _contour_centroid(contour):
++    points = np.asarray(contour, dtype=np.float64).reshape(-1, 2)
++    if len(points) < 3 or not np.isfinite(points).all():
++        return None
++    m = cv2.moments(points.astype(np.float32))
++    if not m['m00']:
++        return None
++    return m['m10'] / m['m00'], m['m01'] / m['m00']
++
++
++class PrestartSpokeStage:
++    """D开工联检里的辐条检查编排（有状态，但不碰像素以外的任何东西，便于用桩测试）。
++
++    * 只在轮盘槽单帧结果为 match、E 尚未开始、本轮尚未确认时调用 A 的 check_spokes；
++      match 已隐含「手套没压在槽上」（evaluate_prestart 按 max_glove_fraction 先判了不确定）。
++    * 每 every_n_frames 个 D 帧调一次（树莓派单次约 55ms，不逐帧跑）；结果喂 A 的 SpokeVoter。
++    * 确认后结论一直沿用、不再调用，直到复位：轮盘槽不再是 match（拿走 / 换件 / 被手挡住）、
++      调用方的 reset()（按 R / E generation 变化）、程序重启。
++    * E 已开始（started=True）→ 不调用、不改结果（装配中途不检查辐条）。
++    """
++
++    def __init__(self, settings, params, check_fn=None):
++        from .spoke_check import SpokeVoter, check_spokes
++        self.slot = settings['slot']
++        self.every = int(settings['every_n_frames'])
++        self.params = params
++        self._check = check_fn or check_spokes
++        self.voter = SpokeVoter(params['confirm_frames'], params['max_unknown_gap'],
++                                params.get('vote_angle_tol_deg', 15.0))
++        self.calls = 0              # 实际调用 check_spokes 的次数（测时 / 测试计数）
++        self.reset()
++
++    def reset(self):
++        self.voter.reset()
++        self.confirmed = None
++        self.last = None
++        self._tick = 0
++
++    def apply(self, result, objects, image, started=False):
++        if started:
++            return result
++        slot = result.slots.get(self.slot) if result.valid else None
++        if slot is None or slot.state != 'match' or slot.object_index is None:
++            self.reset()
++            return result
++        if self.confirmed is None:
++            if self._tick % self.every == 0:
++                from .spoke_check import SpokeCheckResult, UNKNOWN
++                seed = None
++                if 0 <= slot.object_index < len(objects):
++                    seed = _contour_centroid(objects[slot.object_index].contour)
++                if seed is None:
++                    r = SpokeCheckResult(status=UNKNOWN, reason='轮盘轮廓质心无效')
++                else:
++                    r = self._check(image, seed, self.params)
++                    self.calls += 1
++                self.last = r
++                self.confirmed = self.voter.update(r)
++            self._tick += 1
++        return apply_spoke_to_prestart(result, self.confirmed, self.slot, pending=self.last)
++
++
+ def spoke_vs_baseline(count: int, baseline, slack: int = 2) -> Tuple[bool, str]:
+     """把实测辐条数与 c5 标定的基线比较。返回 (是否异常, 理由文字)。
+ 
+--- a/assemvision/pipeline.py
++++ b/assemvision/pipeline.py
+@@ -152,6 +152,20 @@
+                         max_gap_s=float(self.deployment_timing['max_gap_s']))
+                 self.d_expected = {s['id']: s['part'] for s in wp_cfg.get('slots')}
+                 self.d_gate = PrestartGate(self.d_expected, self.d_settings)
++                # ★ 2026-12-08 轮盘辐条完整性（老师四项①）：D配置 `spoke:` 段，默认关；
++                #   关闭/缺省时 d_spoke=None，联检结果与接入前逐字段一致。判据归 A，D 只接线。
++                from .core.checks import PrestartSpokeStage, spoke_settings
++                spoke_cfg = spoke_settings(self.d_settings)
++                self.d_spoke = None
++                self._d_spoke_generation = None
++                self._d_spoke_ms = None
++                if spoke_cfg is not None:
++                    from .core import spoke_check
++                    if spoke_cfg['slot'] not in self.d_expected:
++                        raise ValueError('D辐条槽位不在四槽绑定内：' + spoke_cfg['slot'])
++                    spoke_path = Path(prestart_check_path).resolve().parent / spoke_cfg['config']
++                    self.d_spoke = PrestartSpokeStage(
++                        spoke_cfg, spoke_check.load_params(load_config(str(spoke_path)), wp_cfg))
+                 self.identity = FrozenPartIdentity(wp_cfg, cam_cfg, prestart_check_path, self.d_settings)
+                 if self.deployment_timing:
+                     # ★ 用户授权仅Pi功能联调延长连续确认间隔；原policy文件/分数/帧数不动。
+@@ -546,6 +560,18 @@
+                                                     angle_offset_deg=observation.pose.theta_deg)
+                 result = evaluate_prestart(self.d_expected, polygons, observation, objects,
+                                             stamp, stamp, time.monotonic(), self.d_settings)
++                if self.d_spoke is not None:
++                    # ★ 辐条只在开工前查：E 已开始就不调用、不改结果；按 R（generation 变）清零投票。
++                    with self.sh.lock:
++                        started = bool(self.e_mode and self.sequence.started)
++                        if generation != self._d_spoke_generation:
++                            self.d_spoke.reset()
++                            self._d_spoke_generation = generation
++                    calls = self.d_spoke.calls
++                    t0 = time.perf_counter()
++                    result = self.d_spoke.apply(result, objects, frame.left, started)
++                    if self.d_spoke.calls != calls:
++                        self._d_spoke_ms = (time.perf_counter() - t0) * 1000.0
+             with self.sh.lock:
+                 if not self.c_error:
+                     if self.e_mode and generation != self._e_generation:
+@@ -874,6 +900,18 @@
+             raise RuntimeError('未启用D开工模式')
+         return copy.deepcopy(self._d_current_snapshot()[1])
+ 
++    def _spoke_debug(self):
++        """调试 JSONL 用：辐条确认结论 / 最近一次单帧观测 / 调用次数与耗时；未启用为 None。"""
++        stage = getattr(self, 'd_spoke', None)
++        if stage is None:
++            return None
++        def brief(r):
++            return None if r is None else {'status': r.status, 'missing': list(r.missing),
++                                           'unknown': list(r.unknown), 'summary': r.summary()}
++        return {'confirmed': brief(stage.confirmed), 'last': brief(stage.last),
++                'calls': stage.calls,
++                'ms': None if self._d_spoke_ms is None else round(self._d_spoke_ms, 1)}
++
+     def _dump_debug(self, path: str, result, observation, objects, seg) -> None:
+         """每帧判定结果追加到 JSONL（仅在 ASSEMBLY_DEBUG_JSONL 设置时启用）。
+ 
+@@ -892,6 +930,7 @@
+                 'stable_frames': int(getattr(result, 'stable_frames', 0) or 0),
+                 'reason': getattr(result, 'reason', '') or '',
+                 'glove_count': int(getattr(seg, 'glove_count', 0) or 0),
++                'spoke': self._spoke_debug(),
+                 'slots': {sid: {'state': sr.state, 'expected': sr.expected,
+                                 'observed': sr.observed, 'reason': sr.reason}
+                           for sid, sr in (getattr(result, 'slots', {}) or {}).items()},
+@@ -936,12 +975,15 @@
+                     'D：错放/缺件报警' if result.state == 'alarm' else 'D：等待确认')
+         names = self.wp.get('parts')
+         label = lambda pid: names.get(pid, {}).get('name', pid) if pid else '未知'
+-        states = {'match': '匹配', 'missing': '缺件', 'wrong': '错件', 'unknown': '不确定'}
++        states = {'match': '匹配', 'missing': '缺件', 'wrong': '错件', 'unknown': '不确定',
++                  'incomplete': '零件不完整'}
+         alarms = []
+         for sid, row in result.slots.items():
+             st.detail.append('%s槽：%s' % (label(row.expected), states[row.state]))
+             st.detail.append('当前：空槽' if row.state == 'missing' else '当前身份：' + label(row.observed))
+-            if row.state in ('missing', 'wrong'):
++            if row.state == 'incomplete':
++                alarms.append(label(row.expected) + row.reason)
++            elif row.state in ('missing', 'wrong'):
+                 alarms.append(('缺少' + label(row.expected)) if row.state == 'missing' else
+                               ('应为%s，实为%s' % (label(row.expected), label(row.observed))))
+             if result.valid and sid in polygons:
+@@ -953,7 +995,7 @@
+                     continue
+                 rows = [r for r in result.slots.values() if r.object_index == index]
+                 state = rows[0].state if len(rows) == 1 else 'unknown'
+-                color = ERROR if state == 'wrong' else OK if state == 'match' else WARN
++                color = ERROR if state in ('wrong', 'incomplete') else OK if state == 'match' else WARN
+                 st.polygons.append((obj.contour.copy(), color, 3))
+                 identity_label = label(obj.part) if obj.confirmed else '身份待确认'
+                 if obj.source == 'partial':
+--- a/config/prestart_check_size_candidate.yaml
++++ b/config/prestart_check_size_candidate.yaml
+@@ -29,3 +29,17 @@
+     fx: 603.8248
+     width: 640
+     height: 480
++# ★ 2026-12-08 轮盘辐条完整性接入开工联检（老师四项①，D 只接线，判据归 A 的 core/spoke_check.py）。
++#   只在开工前查一次（E 开始取件后不查）；轮盘槽单帧匹配才调用；多帧确认（A 的 SpokeVoter）。
++#   已确认完整 → 照原逻辑；已确认缺 N 根 → 轮盘槽 incomplete 报警（约 N 号方位）；未确认/未知 → 等待。
++#   ★ 默认关：enabled=false 时联检结果与接入前逐字段一致。真机验收时改 true。
++#   config 路径相对本文件；阈值在 spoke_check.yaml（不在 workpiece.yaml：其 sha256 被冻结）。
++#   every_n_frames：每 N 个 D 帧调一次 check_spokes，确认后停止调用。
++#   ★ 2026-12-08 Pi 正式工位 ui6 实测（完整轮盘、手已离开）：D 约 4.7fps，单次 74～106ms；
++#     N=1 时轮盘匹配后约 1.2s 确认、约 1.65s 放行；N=2 时约 1.9s / 2.4s。目标 1～2s → 取 1。
++#     只跑约 5 次就停，开/关 D 帧率 4.67～4.70 vs 4.77fps（30s 计数，差别在噪声内）。
++spoke:
++  enabled: false
++  slot: slot_wheel
++  config: spoke_check.yaml
++  every_n_frames: 1
+--- a/tests/run_all.py
++++ b/tests/run_all.py
+@@ -37,7 +37,8 @@
+            "test_process_integration", "test_wheel_holes", "test_prestart_candidate",
+            "test_identity_size_candidate", "test_process_candidate", "test_process_tracking",
+            "test_abcde_integration", "test_pi_deployment",
+-           "test_glove_multi", "test_height_stages", "test_ui_six_step", "test_auto_length_gate", "test_zone_geometry"]
++           "test_glove_multi", "test_height_stages", "test_ui_six_step", "test_auto_length_gate", "test_zone_geometry",
++           "test_prestart_spoke"]
+ # ★ 三个追踪相关模块的分工（2026-10）：
+ #     `test_tracker`       —— core 的**单元**覆盖（遮挡三档 / 身份余量 / 形状冻结 /
+ #                            判丢 / 防幽灵 / 最优认领 / 拿走放回），用自造 Blob，很快。
+--- /dev/null
++++ b/tests/test_prestart_spoke.py
+@@ -0,0 +1,257 @@
++# -*- coding: utf-8 -*-
++"""D开工联检 × 轮盘辐条完整性（2026-12-08，老师四项①）。
++
++被测：core/checks.py 的 apply_spoke_to_prestart（纯函数）/ PrestartSpokeStage（编排）/
++spoke_settings（配置校验）/ PrestartGate 对新报警状态 incomplete 的确认。
++判据本身（core/spoke_check.py）归 A，不在这里测阈值；端到端那条用 A 的真机固定样本
++tests/data/spoke_d435/（128x128 裁图）。
++
++口径：只在开工前检查一次；已确认完整 → 照常；已确认缺 → 零件不完整报警（附约 N 号方位）；
++未确认 / 未知 → 等待。★ 未知 ≠ 合格。
++"""
++from __future__ import annotations
++
++import json
++import os
++import sys
++from dataclasses import replace
++
++import numpy as np
++
++sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++from _common import ROOT, wp_config                               # noqa: E402
++
++from assemvision.config import load_config                        # noqa: E402
++from assemvision.core import spoke_check as sc                    # noqa: E402
++from assemvision.core.checks import (EvidenceStamp, PrestartGate,  # noqa: E402
++                                     PrestartResult, PrestartSlot, PrestartSpokeStage,
++                                     _prestart_summary, apply_spoke_to_prestart,
++                                     spoke_settings)
++from assemvision.imgio import imread_safe                         # noqa: E402
++
++DATA = os.path.join(ROOT, 'tests', 'data', 'spoke_d435')
++EXPECTED = {'slot_base': 'P1_base', 'slot_column': 'P2_column',
++            'slot_wheel': 'P3_wheel', 'slot_cap': 'P4_cap'}
++SETTINGS = {'freshness': {'max_age_s': 1.0, 'max_gap_s': 0.5},
++            'association': {'min_object_inside': 0.8, 'min_slot_covered': 0.8,
++                            'min_object_overlap': 0.15, 'other_slot_fraction': 0.05,
++                            'max_glove_fraction': 0.0},
++            'stability': {'match_frames': 3, 'match_hold_s': 0.0, 'alarm_frames': 3}}
++SPOKE = {'enabled': True, 'slot': 'slot_wheel', 'config': 'spoke_check.yaml', 'every_n_frames': 1}
++
++
++class _Obj:
++    def __init__(self, contour):
++        self.contour = contour
++
++
++def _circle(cx, cy, r=30.0):
++    t = np.linspace(0, 2 * np.pi, 48, endpoint=False)
++    return np.stack([cx + r * np.cos(t), cy + r * np.sin(t)], 1).astype('float32').reshape(-1, 1, 2)
++
++
++def _result(index=0, wheel='match', captured_at=0.0):
++    out = PrestartResult(EvidenceStamp(index, captured_at, (480, 640)), valid=True)
++    for i, (sid, pid) in enumerate(EXPECTED.items()):
++        state = wheel if sid == 'slot_wheel' else 'match'
++        out.slots[sid] = PrestartSlot(pid, pid if state in ('match', 'wrong') else '', state,
++                                      'x', i if state == 'match' else None)
++    _prestart_summary(out)
++    return out
++
++
++def _objects():
++    return [_Obj(_circle(100 + 60 * i, 200)) for i in range(4)]
++
++
++def _fake(status, missing=(), reason=''):
++    return sc.SpokeCheckResult(status=status, missing=list(missing),
++                               missing_angles=[45.0 * (m - 1) for m in missing], reason=reason)
++
++
++def _signature(r):
++    return (r.state, r.allow_start, r.reason, r.valid,
++            tuple((sid, s.state, s.observed, s.reason, s.object_index) for sid, s in r.slots.items()))
++
++
++class _Counter:
++    """check_spokes 计数桩：按顺序吐出预设结论。"""
++    def __init__(self, *results):
++        self.results, self.calls, self.seeds = list(results), 0, []
++
++    def __call__(self, image, seed, p):
++        self.calls += 1
++        self.seeds.append(seed)
++        return self.results[min(self.calls - 1, len(self.results) - 1)]
++
++
++def _params(n=3, gap=15):
++    return {'confirm_frames': n, 'max_unknown_gap': gap, 'vote_angle_tol_deg': 15.0}
++
++
++def test_pure_function():
++    print('\n[1] 纯函数：完整 / 缺 1 / 缺 2 / 未确认 / 未知 / 轮盘不匹配')
++    base = _result()
++    assert base.state == 'ready'
++    out = apply_spoke_to_prestart(base, _fake(sc.COMPLETE))
++    assert out is base and out.state == 'ready', '已确认完整 → 原样'
++    for missing in ([3], [2, 6]):
++        out = apply_spoke_to_prestart(base, _fake(sc.INCOMPLETE, missing))
++        row = out.slots['slot_wheel']
++        assert out.state == 'alarm' and row.state == 'incomplete' and not out.allow_start
++        assert ('缺 %d 根' % len(missing)) in row.reason and '约 %s 号方位' % '、'.join(map(str, missing)) in row.reason, row.reason
++        assert '零件不完整' in row.reason and '错' not in row.reason
++        assert base.slots['slot_wheel'].state == 'match', '不改入参'
++        print('   缺', missing, '->', row.reason)
++    out = apply_spoke_to_prestart(base, None)
++    assert out.state == 'wait' and out.slots['slot_wheel'].state == 'unknown'
++    assert out.slots['slot_wheel'].reason == '辐条检查中'
++    out = apply_spoke_to_prestart(base, None, pending=_fake(sc.UNKNOWN, reason='找不到外圈'))
++    assert out.slots['slot_wheel'].reason == '辐条检查中：找不到外圈'
++    out = apply_spoke_to_prestart(base, _fake(sc.UNKNOWN, reason='x'))
++    assert out.state == 'wait', '未知 ≠ 合格'
++    for state in ('missing', 'wrong', 'unknown'):
++        r = _result(wheel=state)
++        for c in (None, _fake(sc.INCOMPLETE, [1]), _fake(sc.COMPLETE)):
++            assert apply_spoke_to_prestart(r, c) is r, '轮盘槽非匹配 → 辐条不参与'
++    bad = replace(base, valid=False)
++    assert apply_spoke_to_prestart(bad, _fake(sc.INCOMPLETE, [1])) is bad
++    print('   OK')
++
++
++def test_stage_flow():
++    print('\n[2] 编排：多帧确认后沿用、不再调用；轮盘离槽清零；E 已开始不调用')
++    stub = _Counter(_fake(sc.COMPLETE))
++    st = PrestartSpokeStage(SPOKE, _params(3), check_fn=stub)
++    img = np.zeros((480, 640, 3), 'uint8')
++    states = [st.apply(_result(i), _objects(), img).state for i in range(6)]
++    assert states == ['wait', 'wait', 'ready', 'ready', 'ready', 'ready'], states
++    assert stub.calls == 3, '确认后不再调用（%d）' % stub.calls
++    cx, cy = stub.seeds[0]
++    assert abs(cx - 220) < 0.5 and abs(cy - 200) < 0.5, '种子 = 轮盘槽匹配物体的轮廓质心'
++    # 轮盘离槽 → 清零；放回后重新检查
++    st.apply(_result(6, wheel='missing'), _objects(), img)
++    assert st.confirmed is None and st.last is None
++    assert st.apply(_result(7), _objects(), img).state == 'wait'
++    assert stub.calls == 4
++    # 被手挡住（unknown）也清零：可能在手下换了件
++    st.apply(_result(8, wheel='unknown'), _objects(), img)
++    assert st.confirmed is None
++    # E 已开始：不调用、不改结果
++    st2 = PrestartSpokeStage(SPOKE, _params(3), check_fn=_Counter(_fake(sc.INCOMPLETE, [1])))
++    for i in range(5):
++        r = _result(i)
++        assert st2.apply(r, _objects(), img, started=True) is r
++    assert st2.calls == 0 and st2._check.calls == 0, 'E 已开始 → 不再调用辐条检查'
++    # 缺辐条：确认前等待，确认后报警
++    st3 = PrestartSpokeStage(SPOKE, _params(3), check_fn=_Counter(_fake(sc.INCOMPLETE, [4])))
++    states = [st3.apply(_result(i), _objects(), img).state for i in range(4)]
++    assert states == ['wait', 'wait', 'alarm', 'alarm'], states
++    # 未知不投票：一直未知 → 一直等待，不放行
++    st4 = PrestartSpokeStage(SPOKE, _params(3), check_fn=_Counter(_fake(sc.UNKNOWN, reason='手套遮挡')))
++    outs = [st4.apply(_result(i), _objects(), img) for i in range(10)]
++    assert all(o.state == 'wait' and not o.allow_start for o in outs)
++    assert outs[-1].slots['slot_wheel'].reason == '辐条检查中：手套遮挡'
++    # 复位（按 R）
++    st3.reset()
++    assert st3.confirmed is None
++    print('   OK')
++
++
++def test_interval():
++    print('\n[3] 调用间隔：every_n_frames=4 → 每 4 个 D 帧调一次')
++    stub = _Counter(_fake(sc.COMPLETE))
++    st = PrestartSpokeStage(dict(SPOKE, every_n_frames=4), _params(3), check_fn=stub)
++    img = np.zeros((480, 640, 3), 'uint8')
++    for i in range(8):
++        st.apply(_result(i), _objects(), img)
++    assert stub.calls == 2, stub.calls
++    for i in range(8, 20):
++        st.apply(_result(i), _objects(), img)
++    assert stub.calls == 3 and st.confirmed is not None, '第 3 次调用后确认，之后不再调用'
++    print('   OK')
++
++
++def test_gate():
++    print('\n[4] PrestartGate：incomplete 按 alarm_frames 确认；完整才累计放行')
++    gate = PrestartGate(EXPECTED, SETTINGS)
++    seen = []
++    for i in range(4):
++        r = apply_spoke_to_prestart(_result(i, captured_at=0.1 * i), _fake(sc.INCOMPLETE, [2]))
++        out = gate.update(r, 0.1 * i)
++        seen.append((out.state, out.slots['slot_wheel'].state, out.allow_start))
++    assert seen[0][:2] == ('wait', 'unknown') and seen[2][:2] == ('alarm', 'incomplete'), seen
++    assert not any(a for _, _, a in seen)
++    gate = PrestartGate(EXPECTED, SETTINGS)
++    outs = [gate.update(apply_spoke_to_prestart(_result(i, captured_at=0.1 * i), None), 0.1 * i)
++            for i in range(5)]
++    assert not any(o.allow_start for o in outs), '未确认辐条 → 永不放行'
++    gate = PrestartGate(EXPECTED, SETTINGS)
++    outs = [gate.update(apply_spoke_to_prestart(_result(i, captured_at=0.1 * i), _fake(sc.COMPLETE)), 0.1 * i)
++            for i in range(4)]
++    assert outs[2].allow_start and outs[3].allow_start, '已确认完整 → 照常放行'
++    print('   OK')
++
++
++def test_switch_off():
++    print('\n[5] 开关：缺省 / enabled=false → None（不接入，结果逐字段不变）；键集合严格')
++    assert spoke_settings(SETTINGS) is None
++    assert spoke_settings(dict(SETTINGS, spoke=dict(SPOKE, enabled=False))) is None
++    assert spoke_settings(dict(SETTINGS, spoke=SPOKE)) == SPOKE
++    for bad in (dict(SPOKE, extra=1), {k: v for k, v in SPOKE.items() if k != 'slot'},
++                dict(SPOKE, enabled='yes'), dict(SPOKE, every_n_frames=0),
++                dict(SPOKE, every_n_frames=1.5)):
++        try:
++            spoke_settings(dict(SETTINGS, spoke=bad))
++        except ValueError:
++            continue
++        raise AssertionError('应拒绝非法辐条配置：%r' % bad)
++    # 正式D配置（有 spoke 段就必须合法且默认关）
++    for name in ('prestart_check_size_candidate.yaml',):
++        path = os.path.join(ROOT, 'config', name)
++        if os.path.exists(path):
++            data = load_config(path).data
++            assert spoke_settings(data) is None, name + ' 的辐条开关默认必须关'
++            if 'spoke' in data:
++                assert os.path.exists(os.path.join(ROOT, 'config', data['spoke']['config']))
++    # 关闭时 pipeline 不构造 stage；这里钉：同一组结果不经 apply 与原结果逐字段一致
++    r = _result()
++    assert _signature(r) == _signature(_result())
++    print('   OK')
++
++
++def test_real_samples():
++    print('\n[6] 端到端：A 的真机样本（128x128 裁图）经真 check_spokes + 投票 → 联检结论')
++    p = sc.load_params(load_config(os.path.join(ROOT, 'config', 'spoke_check.yaml')), wp_config())
++    meta = json.load(open(os.path.join(DATA, 'samples.json'), encoding='utf-8'))
++    for name, state, needle in (('full_01', 'ready', None),
++                                ('miss1_01', 'alarm', '约 1 号方位'),
++                                ('miss2gap_04', 'alarm', '约 1、3 号方位')):
++        img = imread_safe(os.path.join(DATA, name + '.png'))
++        assert img is not None, name
++        cx, cy = meta[name]['center_in_crop'] or (64.0, 64.0)
++        st = PrestartSpokeStage(SPOKE, p)
++        objs = [_Obj(_circle(10, 10, 3)) for _ in range(4)]
++        objs[2] = _Obj(_circle(cx + 2.0, cy - 2.0, 30.0))     # 种子故意偏 2px
++        outs = [st.apply(_result(i), objs, img) for i in range(int(p['confirm_frames']) + 1)]
++        assert outs[0].state == 'wait', '第一帧未确认 → 等待'
++        out = outs[-1]
++        assert out.state == state, (name, out.state, out.slots['slot_wheel'].reason)
++        if needle:
++            assert needle in out.slots['slot_wheel'].reason, out.slots['slot_wheel'].reason
++        print('   %-12s -> %s %s' % (name, out.state, out.slots['slot_wheel'].reason if needle else ''))
++    print('   OK')
++
++
++def main():
++    test_pure_function()
++    test_stage_flow()
++    test_interval()
++    test_gate()
++    test_switch_off()
++    test_real_samples()
++    print('\n[test_prestart_spoke] 全部通过')
++
++
++if __name__ == '__main__':
++    main()

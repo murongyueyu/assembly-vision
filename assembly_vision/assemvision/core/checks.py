@@ -907,9 +907,13 @@ def evaluate_prestart(expected, polygons, observation, objects, a_stamp, c_stamp
         return fail('联检输入异常')
 
 
+# ★ D报警状态：missing（缺件）/ wrong（错件）/ incomplete（2026-12-08 新增：轮盘辐条确认缺失 → 零件不完整）。
+PRESTART_ALARM_STATES = ('missing', 'wrong', 'incomplete')
+
+
 def _prestart_summary(out):
     states = [s.state for s in out.slots.values()]
-    out.state = ('alarm' if any(s in ('missing', 'wrong') for s in states)
+    out.state = ('alarm' if any(s in PRESTART_ALARM_STATES for s in states)
                  else 'ready' if len(states) == 4 and all(s == 'match' for s in states) else 'wait')
 
 
@@ -980,7 +984,7 @@ class PrestartGate:
             old, n = self.alarms.get(sid, (None, 0))
             n = n + 1 if old == signature else 1
             self.alarms[sid] = signature, n
-            if slot.state in ('missing', 'wrong') and n < self.settings['stability']['alarm_frames']:
+            if slot.state in PRESTART_ALARM_STATES and n < self.settings['stability']['alarm_frames']:
                 slot.state, slot.reason = 'unknown', '正在确认缺件/错放证据'
         _prestart_summary(out)
         if result.state == 'ready':
@@ -997,6 +1001,131 @@ class PrestartGate:
             self.count, self.since = 0, None
         self.last = out
         return out
+
+
+# ──────────────────────────────────────────────────────────────
+# ★ D开工联检 × 轮盘辐条完整性（2026-12-08，老师四项①）
+#   口径（用户 2026-12-08 定）：只在开工前检查一次；E 开始取件后不再检查。
+#   结论三种：已确认完整 → 照原逻辑；已确认缺 N 根 → 轮盘槽 incomplete（报警，附方位）；
+#   未确认 / 未知 → 轮盘槽 unknown（等待）。★ 未知 ≠ 合格，不许当完整放行。
+#   判据本身（阈值、环带、找圆）归 A 的 core/spoke_check.py，D 只接线、不改判据。
+# ──────────────────────────────────────────────────────────────
+SPOKE_SETTING_KEYS = {'enabled', 'slot', 'config', 'every_n_frames'}
+
+
+def spoke_settings(settings) -> Optional[dict]:
+    """取 D 配置的 `spoke:` 段并校验；没有这段或 enabled=false → None（行为与接入前逐字段一致）。"""
+    cfg = settings.get('spoke') if hasattr(settings, 'get') else None
+    if cfg is None:
+        return None
+    if not isinstance(cfg, dict) or set(cfg) != SPOKE_SETTING_KEYS:
+        raise ValueError('D辐条配置键必须正好是 %s' % sorted(SPOKE_SETTING_KEYS))
+    if type(cfg['enabled']) is not bool:
+        raise ValueError('D辐条开关必须是布尔值')
+    every = cfg['every_n_frames']
+    if type(every) is not int or every < 1:
+        raise ValueError('D辐条调用间隔须为正整数帧')
+    if not isinstance(cfg['slot'], str) or not cfg['slot'] or not isinstance(cfg['config'], str):
+        raise ValueError('D辐条槽位/配置路径无效')
+    return dict(cfg) if cfg['enabled'] else None
+
+
+def _spoke_positions_text(missing) -> str:
+    return '、'.join(str(int(p)) for p in missing)
+
+
+def apply_spoke_to_prestart(result, confirmed, slot_id='slot_wheel', pending=None):
+    """纯函数：把「已确认的辐条结论」叠加到 evaluate_prestart 的单帧结果上，只动 slot_id 这一槽。
+
+    * 该槽本来不是 match（缺件 / 错件 / 不确定）或整帧无效 → 原样返回（辐条不参与）；
+    * match + 已确认完整 → 原样返回；
+    * match + 已确认缺辐条 → 该槽 incomplete，原因写「零件不完整：缺 N 根辐条（约 X 号方位）」；
+    * match + 未确认（confirmed 为 None 或不是完整/缺辐条）→ 该槽 unknown，
+      原因「辐条检查中」，pending（最近一次单帧观测）是未知时附上具体原因。
+    ★ 方位号跟画面走（正上方起顺时针 1～8），分界线附近可能差一位，所以写「约」。
+    不修改入参：返回新对象。
+    """
+    from .spoke_check import COMPLETE, INCOMPLETE, UNKNOWN
+    slot = result.slots.get(slot_id) if result.valid else None
+    if slot is None or slot.state != 'match':
+        return result
+    if confirmed is not None and confirmed.status == COMPLETE:
+        return result
+    out = replace(result, slots={sid: replace(row) for sid, row in result.slots.items()})
+    row = out.slots[slot_id]
+    if confirmed is not None and confirmed.status == INCOMPLETE:
+        row.state = 'incomplete'
+        row.reason = '零件不完整：缺 %d 根辐条（约 %s 号方位）' % (
+            len(confirmed.missing), _spoke_positions_text(confirmed.missing))
+    else:
+        row.state = 'unknown'
+        row.reason = '辐条检查中'
+        if pending is not None and pending.status == UNKNOWN and pending.reason:
+            row.reason += '：' + pending.reason
+    _prestart_summary(out)
+    return out
+
+
+def _contour_centroid(contour):
+    points = np.asarray(contour, dtype=np.float64).reshape(-1, 2)
+    if len(points) < 3 or not np.isfinite(points).all():
+        return None
+    m = cv2.moments(points.astype(np.float32))
+    if not m['m00']:
+        return None
+    return m['m10'] / m['m00'], m['m01'] / m['m00']
+
+
+class PrestartSpokeStage:
+    """D开工联检里的辐条检查编排（有状态，但不碰像素以外的任何东西，便于用桩测试）。
+
+    * 只在轮盘槽单帧结果为 match、E 尚未开始、本轮尚未确认时调用 A 的 check_spokes；
+      match 已隐含「手套没压在槽上」（evaluate_prestart 按 max_glove_fraction 先判了不确定）。
+    * 每 every_n_frames 个 D 帧调一次（树莓派单次约 55ms，不逐帧跑）；结果喂 A 的 SpokeVoter。
+    * 确认后结论一直沿用、不再调用，直到复位：轮盘槽不再是 match（拿走 / 换件 / 被手挡住）、
+      调用方的 reset()（按 R / E generation 变化）、程序重启。
+    * E 已开始（started=True）→ 不调用、不改结果（装配中途不检查辐条）。
+    """
+
+    def __init__(self, settings, params, check_fn=None):
+        from .spoke_check import SpokeVoter, check_spokes
+        self.slot = settings['slot']
+        self.every = int(settings['every_n_frames'])
+        self.params = params
+        self._check = check_fn or check_spokes
+        self.voter = SpokeVoter(params['confirm_frames'], params['max_unknown_gap'],
+                                params.get('vote_angle_tol_deg', 15.0))
+        self.calls = 0              # 实际调用 check_spokes 的次数（测时 / 测试计数）
+        self.reset()
+
+    def reset(self):
+        self.voter.reset()
+        self.confirmed = None
+        self.last = None
+        self._tick = 0
+
+    def apply(self, result, objects, image, started=False):
+        if started:
+            return result
+        slot = result.slots.get(self.slot) if result.valid else None
+        if slot is None or slot.state != 'match' or slot.object_index is None:
+            self.reset()
+            return result
+        if self.confirmed is None:
+            if self._tick % self.every == 0:
+                from .spoke_check import SpokeCheckResult, UNKNOWN
+                seed = None
+                if 0 <= slot.object_index < len(objects):
+                    seed = _contour_centroid(objects[slot.object_index].contour)
+                if seed is None:
+                    r = SpokeCheckResult(status=UNKNOWN, reason='轮盘轮廓质心无效')
+                else:
+                    r = self._check(image, seed, self.params)
+                    self.calls += 1
+                self.last = r
+                self.confirmed = self.voter.update(r)
+            self._tick += 1
+        return apply_spoke_to_prestart(result, self.confirmed, self.slot, pending=self.last)
 
 
 def spoke_vs_baseline(count: int, baseline, slack: int = 2) -> Tuple[bool, str]:
