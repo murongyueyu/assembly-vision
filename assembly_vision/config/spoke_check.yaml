@@ -1,0 +1,74 @@
+# ★★ 舵盘 8 根辐条逐方位完整性（A 附加判据，2026-12-08 新增，代码 core/spoke_check.py）。
+#   口径：整根拆除；圈内段 + 手柄段同有才「有」、同无才「缺」，矛盾/看不清/手套 → 未知。
+#   ★ 依据只有 2026-12-08 D435 正式工位（640x480，轮盘在槽内）开发集 37 张，
+#     见 ai_测试工具/A舵盘辐条/；不是准确率，验证集另采。
+#
+# ★★ 为什么单独成文件、不放进 workpiece.yaml（任务卡原建议放那里）：
+#   D 开工联检把 workpiece.yaml 的 sha256 冻结在 prestart_check*.yaml 里
+#   （core/part_identity.py 的 FrozenPartIdentity）；哪怕只新增一段，hash 一变
+#   主程序就拒绝启动（实测 test_process_candidate / test_abcde_integration 当场失败）。
+#   放这里则 workpiece / camera / v5 模型的 hash 全部不变。
+#   回退：删掉本文件 + core/spoke_check.py + 从 tests/run_all.py 去掉 test_spoke_check。
+spoke_check:
+  enabled: true
+  spokes: 8
+  angle_step_deg: 1.0          # 极坐标角度步长；360/步长 必须能被 spokes 整除
+  # ★ 拒判半径：开发集外圈外沿实测 R=29.1~31.7px（未遮挡 30.6~31.1）；原型在 R≈33px 的
+  #   木桌手机照片上已出错，这里低于 27px（开发集下限再留约 10%）一律拒判，不硬判。
+  #   换分辨率 / 相机高度后这条必须重新量（D435 内参随分辨率变，AGENTS §2.2）。
+  r_min_px: 27.0
+  max_missing: 4               # 判缺超过 4 根视为定位出错 → 未知
+  glove_dilate_px: 2           # 手套掩膜外扩，手套边缘的过渡色不当成辐条
+  # 金色：轮盘在 D435 下实测 H 4~13（偏红铜，阈值绕回 170+ 留余量）、S 62~83、V 150~228；
+  #   料盘槽底 V 54~70。★ 不复用 segment.brass（其 h_min=10 会切掉一半轮盘），
+  #   也不去改它（任务卡禁止为辐条改分割色域）。
+  gold:
+    h_low_max: 25
+    h_high_min: 170
+    s_min: 35
+    v_min: 110
+  # 手套色域默认引用 workpiece.yaml 的 segment.glove（只读）；要单独覆盖就在这里写同名键。
+  glove: {}
+  ring:
+    # 外圈环：在种子圆心 ±center_search_px 内找「环覆盖率最高」的圆心，R 取外沿。
+    #   开发集：环本体覆盖率峰值 ≈1.00，外沿跌破 0.5 处 ≈30.5px。
+    #   ★ 不用霍夫圆定 R：开发集 37 张里有 9 张霍夫圆选到外圈内沿（r≈25）。
+    # ★ 搜索半径 8px 的依据：种子来自 P3_wheel 掩膜质心，开发集实测质心偏离外圈圆心
+    #   完整 ≤1.7px、缺 1 根 ≤3.9px、缺 2 根相邻 ≤4.6px（缺件把质心推向对侧）。
+    #   原取 4px 时种子偏 4/6/8px 的结论变化 4/9/105 次（32 张×8 方向）。
+    center_search_px: 8.0
+    center_coarse_px: 2.0      # 先 2px 粗扫，再 1px、0.5px 逐级细化（树莓派省时）
+    center_step_px: 0.5
+    r_search_px: [20.0, 40.0]
+    r_step_px: 0.5
+    ring_min_cov: 0.80         # 环覆盖率低于它 = 不是外圈（或遮挡太多）→ 未知
+    edge_cov: 0.5
+    min_visible_frac: 0.5      # 未被手套盖住的角度不足一半 → 不评这个圆心
+  bands:
+    # 以外沿 R 为单位。开发集径向覆盖率：轮毂外沿 ≈0.47R（背面朝上的金色圆盘同），
+    #   外圈内沿 ≈0.81R，手柄 1.10~1.57R。原型的 0.53R 离轮毂太近，内收到 0.58。
+    inner: [0.58, 0.75]
+    outer: [1.15, 1.50]
+    n_radii: 6
+  sector:
+    win_deg: 8.0               # 梳齿位置 ±8° 内取峰值（辐条在内段约宽 8°）
+    smooth_deg: 3.0
+    # ★ 开发集未遮挡方位：「有」内外段峰值均 ≥0.97，「缺」均 =0.00，中间没有样本；
+    #   取 0.50 / 0.20 两边都留大余量。中间值 → 看不清 → 未知。
+    present_min_inner: 0.50
+    absent_max_inner: 0.20
+    present_min_outer: 0.50
+    absent_max_outer: 0.20
+    occluded_frac: 0.10        # 窗口内手套占比 ≥ 它 → 该方位遮挡未知
+    # ★ 开发集未遮挡帧梳齿对比 1.30~1.92；只有圆环无辐条的构造图为 0.00。
+    min_comb_contrast: 0.40
+    # 缺的辐条离两方位分界线（22.5°+45°k）不到这么多度 → 结论里注明「编号可能差一位」。
+    #   开发集 miss1_03：缺辐条在 68.0°、分界 67.5°，种子偏几像素方位号就在 2/3 之间跳。
+    boundary_warn_deg: 3.0
+  # 多帧确认：连续 N 个有效帧结论一致才输出；未知帧不投票，连续未知超过 gap 帧清零。
+  # ★ N=5 是初值，未经真机多帧验证；接线后按实际判定频率再定。
+  confirm_frames: 5
+  max_unknown_gap: 15
+  # 两帧「一致」按缺辐条的方位角比，相差 ≤ 15°（辐条间距 45° 的三分之一）算同一根；
+  #   不按方位号比 —— 分界线上的辐条方位号会跳，按号投票永远确认不了。
+  vote_angle_tol_deg: 15.0

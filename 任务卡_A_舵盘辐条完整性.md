@@ -52,3 +52,10 @@
 ## 7. 回退
 
 新文件独立。`workpiece.yaml` 只是新增一段，删掉这段，再从 `MODULES` 去掉新测试，就恢复原状。正式相机、标定、A v5 模型的 hash 都不变。
+
+## 8. 收尾记录（2026-12-08，rev.3z.8）
+
+- 做了：§3 第1～8步。640 下 R≈30.6px 可判（未触发「停下来报告」）；判据 `core/spoke_check.py`、测试 `test_spoke_check`、评估 csv `ai_测试工具/A舵盘辐条/20261208_eval/results.csv`、接线说明在该目录 README。
+- **偏离任务卡**：配置没进 `workpiece.yaml`，改为 `config/spoke_check.yaml` —— D 冻结了 workpiece.yaml 的 sha256，新增一段主程序就起不来（实录 2.80）。workpiece.yaml 已原样恢复。
+- 开发集 37 张全符合（不是准确率）；验证集 0 张；未接主流程（归 D/E/F）。
+- 本对话另按用户要求修了解释器路径（AGENTS §2.1 等），不属于任何模块代码。

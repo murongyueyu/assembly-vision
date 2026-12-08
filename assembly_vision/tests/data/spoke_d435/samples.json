@@ -1,0 +1,83 @@
+{
+ "full_01": {
+  "source": "ai_测试工具/A舵盘辐条/20261208/full_01.png",
+  "source_sha256": "d13c5823117b811952d19bec548c22fcbd2ecbcf1071202a33684d44fff8c607",
+  "crop_xy": [
+   246,
+   219
+  ],
+  "center_in_crop": [
+   64.5,
+   64.0
+  ]
+ },
+ "full_05": {
+  "source": "ai_测试工具/A舵盘辐条/20261208/full_05.png",
+  "source_sha256": "d6534241d1cbb561b21bd9b5b45b49c1d36cacab0df2f556c5e2977351754d04",
+  "crop_xy": [
+   243,
+   218
+  ],
+  "center_in_crop": [
+   64.0,
+   64.5
+  ]
+ },
+ "miss1_01": {
+  "source": "ai_测试工具/A舵盘辐条/20261208/miss1_01.png",
+  "source_sha256": "ddfe84950b6a874adca46e4538ce25a41c32f477115a966def8eaac12ec69532",
+  "crop_xy": [
+   244,
+   218
+  ],
+  "center_in_crop": [
+   64.0,
+   64.0
+  ]
+ },
+ "miss2adj_02": {
+  "source": "ai_测试工具/A舵盘辐条/20261208/miss2adj_02.png",
+  "source_sha256": "9f7327fcdc59f208fa6a2cf8b2e901f26dcf5fe70ffa2fcf2bea5258effe66a4",
+  "crop_xy": [
+   244,
+   211
+  ],
+  "center_in_crop": [
+   64.0,
+   64.0
+  ]
+ },
+ "miss2gap_04": {
+  "source": "ai_测试工具/A舵盘辐条/20261208/miss2gap_04.png",
+  "source_sha256": "57ab0f8df0471887e0d1cf02006fe53acae9087fa53f01be177df79164795121",
+  "crop_xy": [
+   244,
+   212
+  ],
+  "center_in_crop": [
+   64.5,
+   64.0
+  ]
+ },
+ "glove_01": {
+  "source": "ai_测试工具/A舵盘辐条/20261208/glove_01.png",
+  "source_sha256": "7d357d18671b39de5908cd8cbbebb1cc8bc10a6c324cd3416427a159596a2e6e",
+  "crop_xy": [
+   248,
+   216
+  ],
+  "center_in_crop": [
+   63.5,
+   64.5
+  ]
+ },
+ "glove_03": {
+  "source": "ai_测试工具/A舵盘辐条/20261208/glove_03.png",
+  "source_sha256": "1b541e037be902a3d8e7c24814fb02426660d57f099c4f058f99cc1fe54b8080",
+  "crop_xy": [
+   248,
+   212
+  ],
+  "center_in_crop": null
+ }
+}
