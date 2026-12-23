@@ -30,14 +30,16 @@ for _stream in (sys.stdout, sys.stderr):
 
 MODULES = ["test_features", "test_segment", "test_d435_source", "test_polar",
            "test_fsm", "test_part_id", "test_part_id_tol", "test_tray_pose",
-           "test_work_roi", "test_size_gate", "test_assembly", "test_ui_renderer",
+           "test_work_roi", "test_size_gate", "test_assembly", "test_ui_renderer", "test_ui_banner_layout",
            "test_tracker", "test_tracking_e2e", "test_tracking_roi", "test_part_dataset", "test_depth",
            "test_tray_geometry", "test_tray_observer", "test_tray_observer_integration",
            "test_prestart_check", "test_prestart_integration", "test_process_sequence",
            "test_process_integration", "test_wheel_holes", "test_prestart_candidate",
            "test_identity_size_candidate", "test_process_candidate", "test_process_tracking",
-           "test_abcde_integration", "test_depth_auto",
-           "test_spoke_check", "test_prestart_spoke"]
+           "test_abcde_integration", "test_pi_deployment", "test_depth_auto",
+           "test_spoke_check", "test_prestart_spoke", "test_glove_multi", "test_height_stages",
+           "test_ui_six_step", "test_auto_length_gate", "test_zone_geometry",
+           "test_column_direction", "test_auto_height_retry"]
 # ★ 三个追踪相关模块的分工（2026-10）：
 #     `test_tracker`       —— core 的**单元**覆盖（遮挡三档 / 身份余量 / 形状冻结 /
 #                            判丢 / 防幽灵 / 最优认领 / 拿走放回），用自造 Blob，很快。

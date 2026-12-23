@@ -22,10 +22,24 @@ identity:
   policy_sha256: 2af0b26d4969ced04bda10e1fcf670a6c31e276d83cf37465315c9a156e60266
   observer: tray_observation_v2.yaml
   # ★ A交付后只有C几何获授权更新，当前整份正式配置按C23冻结绑定。
-  workpiece_sha256: 12bdba31fe55e63834c6760b32f68edd228f219b38e4d686ce054a9da7902530
+  workpiece_sha256: 1970fc11922a233209b1678ef3bdb297b349a19e2951bb645546512d437cc662
   camera_sha256: ea607c8d614a0e1e45f9ad6d3506b393ac9e1ba2abd8856c5fec6ceb1db74b68
   # ★ 仅同工位旧图回放使用；真机必须读取SDK当前内参，不外推分辨率。
   replay_intrinsics:
     fx: 603.8248
     width: 640
     height: 480
+# ★ 2026-12-08 轮盘辐条完整性接入开工联检（老师四项①，D 只接线，判据归 A 的 core/spoke_check.py）。
+#   只在开工前查一次（E 开始取件后不查）；轮盘槽单帧匹配才调用；多帧确认（A 的 SpokeVoter）。
+#   已确认完整 → 照原逻辑；已确认缺 N 根 → 轮盘槽 incomplete 报警（约 N 号方位）；未确认/未知 → 等待。
+#   ★ 默认关：enabled=false 时联检结果与接入前逐字段一致。真机验收时改 true。
+#   config 路径相对本文件；阈值在 spoke_check.yaml（不在 workpiece.yaml：其 sha256 被冻结）。
+#   every_n_frames：每 N 个 D 帧调一次 check_spokes，确认后停止调用。
+#   ★ 2026-12-08 Pi 正式工位 ui6 实测（完整轮盘、手已离开）：D 约 4.7fps，单次 74～106ms；
+#     N=1 时轮盘匹配后约 1.2s 确认、约 1.65s 放行；N=2 时约 1.9s / 2.4s。目标 1～2s → 取 1。
+#     只跑约 5 次就停，开/关 D 帧率 4.67～4.70 vs 4.77fps（30s 计数，差别在噪声内）。
+spoke:
+  enabled: true
+  slot: slot_wheel
+  config: spoke_check.yaml
+  every_n_frames: 1

@@ -1,0 +1,17 @@
+# ★ 2026-11-05 顶盖高度自动检测（主界面小框，不开第二个窗口）。
+#   到 4/4（第 6 步）后延迟 arm_delay_seconds 出框；顶盖盖满小框并保持
+#   hold_seconds 后自动测高。小框比顶盖略小，保证盖满时框内都是顶盖表面。
+target_zone: [411, 336, 16, 16]
+arm_delay_seconds: 2.0
+hold_seconds: 2.0
+min_cover: 0.45
+
+# ★ 2026-11-05 像素标定（当前构图）：
+#   参考绿垫 55x50 在顶盖右侧约 100px；同帧三次 67.38/67.77/67.50（±0.2mm，最稳的一组）。
+#   绝对值和 68.5 基线差约 0.9mm，等 USB3 链路恢复后再复核基线。
+reference_rect: [475, 310, 45, 45]
+reference_calibrated: true
+
+# 判绿用的 HSV 范围（与长度检测一致）
+green_hsv_lower: [46, 40, 0]
+green_hsv_upper: [95, 255, 255]

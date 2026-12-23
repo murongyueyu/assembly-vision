@@ -1,0 +1,34 @@
+{
+  "zone": [
+    260,
+    190,
+    130,
+    130
+  ],
+  "optical_center": [
+    325,
+    255
+  ],
+  "max_center_offset_px": 32,
+  "black_max_value": 70,
+  "min_column_contrast": 8.0,
+  "min_aligned_score": 0.55,
+  "min_score_margin": 0.15,
+  "hold_seconds": 1.0,
+  "min_frames": 4,
+  "max_frame_gap_seconds": 0.6,
+  "max_center_drift_px": 8,
+  "max_length_drift_px": 6,
+  "max_lost_seconds": 0,
+  "rearm_empty_seconds": 0.3,
+  "aligned_image": "column_direction_aligned.png",
+  "aligned_sha256": "291104d8d5782cf1b3bd38ddc35900b60822c76304cc4446bc6942b2cf31b45b",
+  "misaligned_image": "column_direction_misaligned.png",
+  "misaligned_sha256": "3f7360a97f6b9393e1e74954e7460dcdfd72c7791ecd6a297102c3231e02fbad",
+  "scope": "固定相机中心区；底座平放、黑纸片和立柱上部无遮挡；方向参考比对，不测扭矩",
+  "registration": {
+    "column_height_mm": 64.0,
+    "working_distance_mm": 440.0,
+    "residual_shift_px": 2
+  }
+}

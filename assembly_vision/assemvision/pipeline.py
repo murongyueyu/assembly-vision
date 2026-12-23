@@ -15,6 +15,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
+import os
 import threading
 import copy
 import time
@@ -37,6 +39,9 @@ from .sources.factory import make_source
 from .types import (ERROR, IDLE, OK, WARN, AssemblyResult, Event, Frame,
                     SegResult, SlotResult, SpokeResult, Verdict)
 from .ui.base import UIState
+from .ui.auto_length_gate import PlacementGate
+from .ui.auto_length_zone import candidate
+from .ui.zone_geometry import calibrated_measure, endpoints_visible, measurement_mask
 
 
 class Shared:
@@ -84,11 +89,34 @@ class Pipeline:
         self.native_depth = None
         self._depth_index = -1
         self.integration = None
+        self._integration_depth_request = None
+        self.deployment_timing = None
+        self.deployment_runtime = None
         if integration_path is not None:
             if any(p is not None for p in (process_sequence_path, prestart_check_path, tray_observer_path)):
                 raise ValueError('ABCDE集成入口与独立C/D/E入口互斥')
             from .integration import Integration
             self.integration = Integration(integration_path, cam_cfg)
+            execution = self.integration.settings.get('deployment_runtime')
+            if execution is not None:
+                limits = {'observer_workers': 4, 'opencv_threads': 4, 'ui_fps': 30}
+                if (not set(limits) <= set(execution)
+                        or set(execution)-set(limits)-{'correlation_backend','execution_backend','live_preview'}
+                        or any(type(execution[k]) is not int or not 1 <= execution[k] <= high
+                               for k, high in limits.items())
+                        or execution.get('correlation_backend','opencv') not in ('opencv','box_sum','box_sum_cached')
+                        or execution.get('execution_backend','thread') not in ('thread','process')
+                        or type(execution.get('live_preview', False)) is not bool):
+                    raise ValueError('Pi运行配置的线程数/界面频率无效')
+                self.deployment_runtime = copy.deepcopy(execution)
+            timing = self.integration.settings.get('deployment_timing')
+            if timing is not None:
+                if (set(timing) != {'mode', 'max_age_s', 'max_gap_s', 'identity_gap_s'}
+                        or timing['mode'] != 'functional_only'
+                        or not all(np.isfinite(float(timing[k])) and float(timing[k]) > 0
+                                   for k in ('max_age_s', 'max_gap_s', 'identity_gap_s'))):
+                    raise ValueError('Pi联调时序配置无效')
+                self.deployment_timing = copy.deepcopy(timing)
             process_sequence_path = self.integration.sequence_path
         self.e_mode = process_sequence_path is not None
         if self.e_mode:
@@ -98,6 +126,10 @@ class Pipeline:
                 raise ValueError('E入口与独立C/D入口互斥')
             from .core.fsm import PickSequence
             self.e_settings = load_config(process_sequence_path).data
+            if self.deployment_timing:
+                self.e_settings['confirmation'].update(
+                    max_age_s=float(self.deployment_timing['max_age_s']),
+                    max_gap_s=float(self.deployment_timing['max_gap_s']))
             self.sequence = PickSequence(wp_cfg, self.e_settings)
             prestart_check_path = str((Path(process_sequence_path).resolve().parent /
                                       self.e_settings['prestart']).resolve())
@@ -114,9 +146,32 @@ class Pipeline:
                 from .core.checks import PrestartGate
                 from .core.part_identity import FrozenPartIdentity
                 self.d_settings = load_config(prestart_check_path).data
+                if self.deployment_timing:
+                    self.d_settings['freshness'].update(
+                        max_age_s=float(self.deployment_timing['max_age_s']),
+                        max_gap_s=float(self.deployment_timing['max_gap_s']))
                 self.d_expected = {s['id']: s['part'] for s in wp_cfg.get('slots')}
                 self.d_gate = PrestartGate(self.d_expected, self.d_settings)
+                # ★ 2026-12-08 轮盘辐条完整性（老师四项①）：D配置 `spoke:` 段，默认关；
+                #   关闭/缺省时 d_spoke=None，联检结果与接入前逐字段一致。判据归 A，D 只接线。
+                from .core.checks import PrestartSpokeStage, spoke_settings
+                spoke_cfg = spoke_settings(self.d_settings)
+                self.d_spoke = None
+                self._d_spoke_generation = None
+                self._d_spoke_ms = None
+                if spoke_cfg is not None:
+                    from .core import spoke_check
+                    if spoke_cfg['slot'] not in self.d_expected:
+                        raise ValueError('D辐条槽位不在四槽绑定内：' + spoke_cfg['slot'])
+                    spoke_path = Path(prestart_check_path).resolve().parent / spoke_cfg['config']
+                    self.d_spoke = PrestartSpokeStage(
+                        spoke_cfg, spoke_check.load_params(load_config(str(spoke_path)), wp_cfg))
                 self.identity = FrozenPartIdentity(wp_cfg, cam_cfg, prestart_check_path, self.d_settings)
+                if self.deployment_timing:
+                    # ★ 用户授权仅Pi功能联调延长连续确认间隔；原policy文件/分数/帧数不动。
+                    self.identity.policy.set('experiment.confirmation.max_gap_seconds',
+                                             float(self.deployment_timing['identity_gap_s']))
+                    self.identity.reset()
                 tray_observer_path = str((Path(prestart_check_path).resolve().parent /
                                           self.d_settings['identity']['observer']).resolve())
                 self._d_snapshot = None
@@ -129,9 +184,31 @@ class Pipeline:
                 self.c_max_age_s = self.d_settings['freshness']['max_age_s']
             if not np.isfinite(self.c_max_age_s) or self.c_max_age_s <= 0:
                 raise ValueError("C显示有效期必须为有限正数")
-            self.observer = TrayObserver.from_file(wp_cfg, calib, tray_observer_path)
+            if self.deployment_runtime:
+                self.observer = TrayObserver.from_file(wp_cfg, calib, tray_observer_path,
+                    workers=self.deployment_runtime['observer_workers'],
+                    correlation_backend=self.deployment_runtime.get('correlation_backend','opencv'),
+                    execution_backend=self.deployment_runtime.get('execution_backend','thread'))
+            else:
+                self.observer = TrayObserver.from_file(wp_cfg, calib, tray_observer_path)
             self.segmenter = Segmenter(wp_cfg)
             self.tray = self.observer.tray
+            # ★ A身份（内含v5分割）与C观测互不依赖：常驻两线程每帧并行，
+            #   输入输出与串行完全一致，只改调度不改判据。
+            from concurrent.futures import ThreadPoolExecutor
+            self._d_pair = (ThreadPoolExecutor(max_workers=2, thread_name_prefix='D-pair')
+                            if self.d_mode else None)
+            # ★ 2026-11-05 单窗口自动检测：主界面内画框与进度，不再开第二个窗口。
+            self._auto_ui = None
+            self._direction_diagnostics = True
+            self._auto_session = None
+            # ★ 预分割线程：把 C 分割挪到上一帧 A/C 计算期间，逐帧输入输出不变。
+            self._prep_lock = threading.Lock()
+            self._prep_cv = threading.Condition(self._prep_lock)
+            self._prepared = None
+            self._prep_index = -1
+            self._prep_thread = (threading.Thread(target=self._seg_prep_loop, name='D-prep', daemon=True)
+                                 if self.d_mode else None)
             source_cfg = Config(copy.deepcopy(cam_cfg.data))
             # 只覆盖C来源的内存参数，不改正式相机控件/配置，也不启动深度流。
             if self.integration is not None:
@@ -203,6 +280,9 @@ class Pipeline:
         self._last_seg_ts = 0.0
         self._inspect_ts = 0.0
         self._inspect_waiting = False
+        self._d_seg = None
+        self._auto_length_cfg = None
+        self._auto_length_cal = None
         self._wheel_ts = 0.0
         self._pose_ts = 0.0
         self._fps_t = time.time()
@@ -249,6 +329,8 @@ class Pipeline:
                 self._threads = [
                     threading.Thread(target=self._c_acq_loop, name="D-acq" if self.d_mode else "C-acq", daemon=True),
                     threading.Thread(target=self._c_loop, name="D-check" if self.d_mode else "C-observe", daemon=True)]
+                if self._prep_thread is not None:
+                    self._threads.append(self._prep_thread)
                 for thread in self._threads:
                     thread.start()
             except Exception:
@@ -279,14 +361,24 @@ class Pipeline:
         for t in self._threads:
             if t.ident is not None:
                 t.join(timeout=1.0)
+        if getattr(self, '_d_pair', None) is not None:
+            self._d_pair.shutdown(wait=False)
         self.source.close()
         if self.c_mode:
             # 读帧可能阻塞到SDK超时；关闭来源后再确认全部退出。
             for t in self._threads:
                 if t.ident is not None:
                     t.join(timeout=1.0)
+            if getattr(self.observer,'execution_backend','thread') == 'process':
+                # spawn初次初始化可长于普通帧；等待整组完成并释放共享内存再退出。
+                self.observer.close()
+                for t in self._threads:
+                    if t.ident is not None:
+                        t.join(timeout=1.0)
             if any(t.is_alive() for t in self._threads):
                 raise RuntimeError("C线程未正常退出")
+            if hasattr(self.observer, 'close'):
+                self.observer.close()
 
     def _c_fail(self, reason, frame=None, captured_at=0.0):
         # ★ 异常覆盖成功快照；采集失败不与正在计算的旧成功竞争发布。
@@ -299,7 +391,11 @@ class Pipeline:
     def _c_acq_loop(self):
         try:
             while not self.sh.quit:
-                frame = self.source.read(want_full=self.integration is not None)
+                with self.sh.lock:
+                    request = self._integration_depth_request
+                # ★ Pi部署：正常取件只取彩色；仅人工测量请求计算同帧深度/点云。
+                # SDK仍按冻结分辨率/帧率开流，唯一采集线程不变。
+                frame = self.source.read(want_full=request is not None)
                 captured_at = time.monotonic()
                 if frame is None:
                     time.sleep(0.005)
@@ -314,6 +410,11 @@ class Pipeline:
                     frame.depth_profile = copy.deepcopy(frame.depth_profile)
                 with self.sh.lock:
                     self._c_input = (frame, captured_at)
+                    if request is not None and self._integration_depth_request is request:
+                        if request['generation'] == self._e_generation:
+                            request['sample'] = (frame, captured_at)
+                        self._integration_depth_request = None
+                        request['ready'].set()
         except Exception as exc:
             self._c_fail("采集异常：" + str(exc))
 
@@ -354,18 +455,71 @@ class Pipeline:
                 self._c_snapshot = (frame, captured_at, observation, reason)
         return True
 
+    def _seg_prep_loop(self) -> None:
+        """★ 预分割：只对真正会处理的下一帧算一次，与上一帧的A/C重叠。"""
+        while not self.sh.quit:
+            with self._prep_cv:
+                while self._prepared is not None and not self.sh.quit:
+                    self._prep_cv.wait(0.02)
+            if self.sh.quit:
+                break
+            with self.sh.lock:
+                item = self._c_input
+            if item is None:
+                time.sleep(0.002)
+                continue
+            frame, captured_at = item
+            if frame.index == self._prep_index:
+                time.sleep(0.002)
+                continue
+            self._prep_index = frame.index
+            seg, prep_error = None, ''
+            expected = tuple(self.observer.settings['image_size'])
+            try:
+                if (frame.left is not None and frame.left.dtype == np.uint8
+                        and frame.left.ndim == 3 and frame.left.shape[2] == 3
+                        and frame.size == expected and frame.scale == 1.0):
+                    seg = self.segmenter.segment(frame.left, ts=frame.ts, scale=1.,
+                                                 mm_per_px=self.tray.mm_per_px())
+            except Exception as exc:                      # noqa: BLE001
+                prep_error = 'D预分割异常：' + repr(exc)
+            with self._prep_cv:
+                self._prepared = (frame, captured_at, seg, prep_error)
+                self._prep_cv.notify_all()
+
     def _d_process_once(self):
         from .core.checks import EvidenceStamp, evaluate_prestart, prestart_unknown
-        with self.sh.lock:
-            item = self._c_input
-            if self.c_error or item is None or item[0].index == self._c_last_index:
+        if self._prep_thread is not None:
+            with self._prep_cv:
+                if self._prepared is None and not self.sh.quit:
+                    self._prep_cv.wait(0.05)
+                prepared = self._prepared
+                self._prepared = None
+                self._prep_cv.notify_all()
+            if prepared is None or self.c_error:
                 return False
-            frame, captured_at = item
-            self._c_last_index = frame.index
-            generation = self._e_generation if self.e_mode else None
+            frame, captured_at, seg, prep_error = prepared
+            with self.sh.lock:
+                if self._c_last_index is not None and frame.index <= self._c_last_index:
+                    return False
+                self._c_last_index = frame.index
+                generation = self._e_generation if self.e_mode else None
+            if prep_error:
+                self._c_fail(prep_error, frame, captured_at)
+                return True
+        else:
+            with self.sh.lock:
+                item = self._c_input
+                if self.c_error or item is None or item[0].index == self._c_last_index:
+                    return False
+                frame, captured_at = item
+                self._c_last_index = frame.index
+                generation = self._e_generation if self.e_mode else None
+            seg = None
         shape = frame.left.shape[:2] if frame.left is not None else (0, 0)
         stamp = EvidenceStamp(frame.index, captured_at, shape)
         observation, polygons, audit = None, {}, None
+        seg = None
         try:
             expected = tuple(self.observer.settings['image_size'])
             if (frame.left is None or frame.left.dtype != np.uint8 or frame.left.ndim != 3
@@ -374,16 +528,32 @@ class Pipeline:
                 self.identity.reset()
             else:
                 # ★ 同一原图两套冻结分割分别使用；C不能改用v5实验掩膜。
-                seg = self.segmenter.segment(frame.left, ts=frame.ts, scale=1.,
-                                               mm_per_px=self.tray.mm_per_px())
+                if seg is None:
+                    seg = self.segmenter.segment(frame.left, ts=frame.ts, scale=1.,
+                                                   mm_per_px=self.tray.mm_per_px())
                 if any(m is None or m.shape != shape or m.dtype != np.uint8
                        for m in (seg.metal_mask, seg.glove_mask, seg.brass_mask)):
                     raise ValueError('缺少同帧同尺寸C三掩膜')
-                objects, audit = self.identity.observe(frame.left, stamp, self._d_intrinsics)
+                # ★ 两路并行：A身份（含v5分割）与C观测互不依赖，结果逐字段不变。
+                pair = getattr(self, '_d_pair', None)
+                if pair is not None:
+                    identity_job = pair.submit(self.identity.observe, frame.left, stamp,
+                                               self._d_intrinsics)
+                    observation_job = pair.submit(self.observer.observe, frame.left,
+                                                  seg.metal_mask, seg.glove_mask,
+                                                  brass_mask=seg.brass_mask)
+                    objects, audit = identity_job.result()
+                    observation = observation_job.result()
+                else:
+                    objects, audit = self.identity.observe(frame.left, stamp, self._d_intrinsics)
+                    observation = self.observer.observe(frame.left, seg.metal_mask, seg.glove_mask,
+                                                        brass_mask=seg.brass_mask)
                 # ★ 手只用同帧冻结分割的矩形框显示，不拟合或绘制手的轮廓。
+                # ★★ 两只手同时入画时要**每只手各画一个框**：
+                #    `glove_bbox` 仍是最大那块（老逻辑），`glove_bboxes` 是全部。
                 audit['glove_bbox'] = seg.glove_bbox
-                observation = self.observer.observe(frame.left, seg.metal_mask, seg.glove_mask,
-                                                     brass_mask=seg.brass_mask)
+                audit['glove_bboxes'] = list(getattr(seg, 'glove_bboxes', None) or
+                                             ([seg.glove_bbox] if seg.glove_bbox else []))
                 if observation.orientation_ok and observation.pose is not None:
                     for slot in self.tray.slots:
                         center = observation.pose.apply([slot['center']])[0]
@@ -391,11 +561,26 @@ class Pipeline:
                                                     angle_offset_deg=observation.pose.theta_deg)
                 result = evaluate_prestart(self.d_expected, polygons, observation, objects,
                                             stamp, stamp, time.monotonic(), self.d_settings)
+                if self.d_spoke is not None:
+                    # ★ 辐条只在开工前查：E 已开始就不调用、不改结果；按 R（generation 变）清零投票。
+                    with self.sh.lock:
+                        started = bool(self.e_mode and self.sequence.started)
+                        if generation != self._d_spoke_generation:
+                            self.d_spoke.reset()
+                            self._d_spoke_generation = generation
+                    calls = self.d_spoke.calls
+                    t0 = time.perf_counter()
+                    result = self.d_spoke.apply(result, objects, frame.left, started)
+                    if self.d_spoke.calls != calls:
+                        self._d_spoke_ms = (time.perf_counter() - t0) * 1000.0
             with self.sh.lock:
                 if not self.c_error:
                     if self.e_mode and generation != self._e_generation:
                         return True
                     result = self.d_gate.update(result, time.monotonic())
+                    _dbg_path = os.environ.get('ASSEMBLY_DEBUG_JSONL', '')
+                    if _dbg_path:
+                        self._dump_debug(_dbg_path, result, observation, objects, seg)
                     if self.e_mode:
                         # ★ E候选消费同帧实际A轨迹；部分遮挡可见跟随不等于零件消失。
                         tracking = None
@@ -403,11 +588,370 @@ class Pipeline:
                             tracking = (stamp, self.identity.tracker.tracks,
                                         polygons if observation.observed_current else {})
                         self.sequence.update(result, time.monotonic(), tracking=tracking)
-                        if self.integration is not None and len(self.sequence.done) != len(self.sequence.order):
-                            self.integration.reset()
+                        if self.integration is not None and self.integration.workflow is not None:
+                            self.integration.generation = self._e_generation
+                            self.integration.workflow.update(len(self.sequence.done),
+                                self.sequence.started, self.integration.results,
+                                self._e_generation, self.sequence.verdict.level)
+                        # ★ 2026-10-28 分阶段测高：测量结果按"当时取件进度"存，
+                        #   进度变了只是**不再显示**（decorate 按 step 过滤），
+                        #   不能在这里 reset —— 否则 2/4 测完立柱、一取轮盘就把它清了。
                     self._d_snapshot = (frame, result, observation, polygons, audit)
+                    self._d_seg = (frame.index, seg)
+            if self.integration is not None and self.integration.workflow is not None:
+                self._auto_inspect_tick(frame, seg, stamp, generation)
         except Exception as exc:
             self._c_fail('D处理异常：' + str(exc), frame, captured_at)
+        return True
+
+    def _auto_snapshot(self):
+        with self.sh.lock:
+            return dict(self._auto_ui) if self._auto_ui else None
+
+    def _auto_inspect_tick(self, frame, seg, stamp, generation):
+        if self.integration is None or self.integration.workflow is None:
+            return
+        done = len(self.sequence.done)
+        if self._auto_direction_tick(frame, stamp, generation, done):
+            return
+        if self._auto_length_tick(frame, seg, stamp, generation, done):
+            return
+        self._auto_height_tick(frame, seg, stamp, generation, done)
+
+    def _auto_direction_tick(self, frame, stamp, generation, done):
+        """Direction replaces length only for an explicit direction stage."""
+        stage = next((s for s in self.integration.stages if s['mode'] == 'direction'), None)
+        if stage is None:
+            return False
+        from .core.column_direction import ColumnDirectionDetector
+        from .ui.auto_length_gate import PlacementGate
+        state = getattr(self, '_direction_session', None)
+        if state is None or state['generation'] != generation:
+            path = self.integration.path.parent / stage['direction_config']
+            settings = load_config(str(path)).data
+            state = dict(generation=generation, settings=settings,
+                         detector=ColumnDirectionDetector(settings, path.parent),
+                         gate=PlacementGate(settings), last_index=-1)
+            self._direction_session = state
+        settings, gate = state['settings'], state['gate']
+        if (not self.sequence.started or done != stage['at_step'] or self.c_error
+                or self.sequence.verdict.level == ERROR):
+            gate.reset()
+            if done != stage['at_step']:
+                with self.sh.lock:
+                    self._auto_ui = None
+            return False
+        previous = self.integration.results.get(stage['name'], {})
+        if previous.get('direction_conforms') is True:
+            return True
+        if frame.index == state['last_index']:
+            return True
+        state['last_index'] = frame.index
+        if self._d_snapshot is None or not self._d_snapshot[1].valid:
+            gate.reset()
+            with self.sh.lock:
+                self._auto_ui = dict(zone=list(settings['zone']),
+                                     optical_center=settings['optical_center'],
+                                     progress=0., hold=gate.hold, stage='方向/紧固',
+                                     ok=False, message='料盘观测不可用，请将料盘完整移入画面')
+            return True
+        measured = state['detector'].observe(frame.left)
+        # Lightweight, atomic diagnostic snapshot so future tuning does not
+        # require stopping the camera or guessing from rendered overlays.
+        now = time.monotonic()
+        if (getattr(self,'_direction_diagnostics',False)
+                and now - state.get('diagnostic_at', 0.) >= 1.):
+            state['diagnostic_at'] = now
+            try:
+                debug = Path('/tmp/assembly_column_direction_live')
+                debug.mkdir(exist_ok=True)
+                cv2.imwrite(str(debug/'frame.next.png'),frame.left)
+                (debug/'frame.next.png').replace(debug/'frame.png')
+                (debug/'result.next.json').write_text(json.dumps(
+                    dict(measured=measured,frame_index=frame.index,generation=generation),
+                    ensure_ascii=False),encoding='utf-8')
+                (debug/'result.next.json').replace(debug/'result.json')
+            except OSError:
+                pass
+        agrees = measured.get('ok') and measured.get('direction_conforms') is True
+        metrics = tuple(measured['center_px']) + (measured['radius_px']*2,) if agrees else None
+        status = gate.update(time.monotonic(), metrics, hard=not agrees)
+        message = measured['reason']
+        if agrees:
+            message = '方向一致，保持 %.1f / %.1f s' % (status['elapsed'], gate.hold)
+        # Only a completed, uninterrupted vote can create passing evidence.
+        evidence = dict(measured, direction_conforms=bool(status['trigger']))
+        if agrees and not status['trigger']:
+            evidence['reason'] = message
+        with self.sh.lock:
+            if generation != self._e_generation or len(self.sequence.done) != stage['at_step']:
+                gate.reset()
+                return True
+            self.integration.accept_direction_result(frame, stamp, evidence, generation, stage)
+            self.integration.workflow.update(done, self.sequence.started, self.integration.results,
+                                             generation, self.sequence.verdict.level)
+            self.integration.reason = message
+            self._auto_ui = dict(zone=list(settings['zone']),
+                                 optical_center=settings['optical_center'],
+                                 progress=status['elapsed'], hold=gate.hold,
+                                 stage='方向/紧固', ok=bool(status['trigger']),
+                                 message='方向一致，紧固判据通过' if status['trigger'] else message,
+                                 center_px=measured.get('center_px'),
+                                 marker_center_px=measured.get('marker_center_px'))
+        return True
+
+    def _auto_height_tick(self, frame, seg, stamp, generation, done):
+        """顶盖高度（B深度自动化 2026-12-03）：不再要求操作者把顶盖放进固定小框。
+
+        到 4/4 后：A 的零件掩膜里装配体在场 + 手已移出画面 + 位置静止满 hold_seconds，
+        自动触发多帧深度采集，在彩色图里自动定位顶盖椭圆并测环形参考面高度。
+        装配体放在画面任何位置都可以；找不到/不稳定/空洞 → 未知，不用历史位置。
+        2026-12-16：无效或高度不合格均持续重试，只有有效且合格才停止。
+        """
+        from .core.depth import PartSettleGate
+        stage = next((s for s in self.integration.stages
+                      if s.get('mode') == 'height' and s.get('auto_zone')), None)
+        if stage is None:
+            return
+        if getattr(self, '_auto_height_cfg', None) is None:
+            cfg = load_config(str(Path(__file__).resolve().parents[1] / 'config/auto_height.yaml'))
+            self._auto_height_cfg = dict(cfg.data)
+            self._auto_height_gate = PartSettleGate(hold_s=float(cfg['hold_seconds']))
+            self._auto_height_armed = None
+            self._auto_height_busy = False
+            self._auto_height_retry = 0
+        cfg = self._auto_height_cfg
+        keep = float(cfg['hold_seconds'])
+        shape = frame.left.shape[:2] if frame is not None and frame.left is not None else (480, 640)
+        default_zone = [shape[1] // 2 - 40, shape[0] // 2 - 40, 80, 80]
+        result = self.integration.results.get(stage['name'], {})
+        force = __import__('os').environ.get('ASSEMBLY_HEIGHT_FORCE') == '1'
+        if (not force and (not self.sequence.started or done != int(stage['at_step'])
+                           or (result.get('ok') and result.get('height_conforms') is True)
+                           or self.c_error)) or self.c_error:
+            self._auto_height_armed = None
+            self._auto_height_gate.reset()
+            self._auto_height_retry = 0
+            self._auto_cap_draw = None
+            return
+        now = time.monotonic()
+        if self._auto_height_armed is None:
+            self._auto_height_armed = now
+        remaining = float(cfg['arm_delay_seconds']) - (now - self._auto_height_armed)
+        if remaining > 0:
+            with self.sh.lock:
+                self._auto_ui = dict(zone=default_zone, progress=None, hold=keep,
+                                     message='顶盖检测 %.1f s 后开始' % remaining,
+                                     ok=False, stage=stage['label'], color='warn')
+            return
+        if frame is None or frame.left is None or seg is None:
+            return
+        part = np.asarray(seg.metal_mask, bool) | np.asarray(seg.brass_mask, bool)
+        if part.shape != frame.left.shape[:2]:
+            return                                   # 掩膜与原图尺寸不一致：不猜，不放行
+        glove_px = 0
+        if getattr(seg, 'glove_mask', None) is not None and seg.glove_mask.shape[:2] == frame.left.shape[:2]:
+            glove_px = int(np.count_nonzero(seg.glove_mask))
+        if self._auto_height_busy:
+            return
+        gate = self._auto_height_gate.update(part, glove_px, now,
+                                             gray=cv2.cvtColor(frame.left, cv2.COLOR_BGR2GRAY))
+        zone = default_zone
+        if gate.get('center') is not None:
+            cx, cy = gate['center']
+            zone = [int(cx) - 30, int(cy) - 30, 60, 60]
+        message = {'hand': '请把手完全移出画面',
+                   'absent': '请把装好的顶盖放到绿垫上（任意位置）',
+                   'moving': '请保持静止',
+                   'holding': '已识别，保持 %.1f / %.1f s' % (min(gate['hold_s'], keep), keep),
+                   'ready': '正在测量…'}[gate['state']]
+        if getattr(self, '_auto_dbg_t', 0) + 1.0 < now:
+            self._auto_dbg_t = now
+            print('[auto-height] step=%d state=%s hold=%.2f center=%s frame=%s'
+                  % (int(stage['at_step']), gate['state'], gate['hold_s'], gate.get('center'),
+                     frame.index), flush=True)
+        with self.sh.lock:
+            self._auto_ui = dict(zone=zone, progress=gate['hold_s'], hold=keep, message=message,
+                                 ok=False, stage=stage['label'], color='warn')
+        if gate['state'] != 'ready':
+            return
+        self._auto_height_busy = True
+        threading.Thread(target=self._auto_height_measure, args=(generation, stage, zone),
+                         daemon=True).start()
+
+    def _auto_height_measure(self, generation, stage, zone):
+        """多帧深度采集（每帧一次深度请求）→ 分割 → CapTracker 稳定定位 → 测高 → 交给 integration。"""
+        from .core.checks import EvidenceStamp
+        from .core.depth import CapTracker, apply_position_correction
+        try:
+            cap = dict(load_config(str(Path(__file__).resolve().parents[1]
+                                       / 'config/depth_auto_cap.yaml')).data).get('auto_cap', {})
+            tracker = CapTracker(frames=int(cap.get('frames', 15)), min_frames=int(cap.get('min_frames', 8)),
+                                 max_seed_spread_px=float(cap.get('max_seed_spread_px', 4.0)))
+            last, lo = None, np.array(self._auto_height_cfg['green_hsv_lower'], np.uint8)
+            hi = np.array(self._auto_height_cfg['green_hsv_upper'], np.uint8)
+            for _ in range(tracker.k):
+                request = dict(generation=generation, ready=threading.Event(), sample=None)
+                with self.sh.lock:
+                    if generation != self._e_generation:
+                        return
+                    self._integration_depth_request = request
+                request['ready'].wait(3.0)
+                with self.sh.lock:
+                    if self._integration_depth_request is request:
+                        self._integration_depth_request = None
+                    sample = request['sample']
+                    if generation != self._e_generation:
+                        return
+                if sample is None:                       # 超时：不再等，用已攒到的帧
+                    break
+                frame, captured_at = sample
+                if frame.left is None or frame.depth_points_mm is None or frame.scale != 1.0:
+                    continue
+                seg = self.segmenter.segment(frame.left, ts=frame.ts, scale=1.0)
+                part = np.asarray(seg.metal_mask, bool) | np.asarray(seg.brass_mask, bool)
+                green = cv2.inRange(cv2.cvtColor(frame.left, cv2.COLOR_BGR2HSV), lo, hi) > 0
+                tracker.add(frame.left, frame.depth_points_mm, part, green,
+                            np.asarray(seg.glove_mask, bool))
+                last = (frame, captured_at)
+            measured = tracker.stable() if last is not None else dict(
+                ok=False, height_mm=None, reason='深度请求超时或流程已复位')
+            corr = cap.get('position_correction', {}) or {}
+            if measured['ok'] and corr.get('enabled') is True:
+                model = dict(ok=True, coef=corr['coef'], terms=corr['terms'],
+                             feat_mean=corr['feat_mean'], image_size=corr['image_size'])
+                measured['height_uncorrected_mm'] = measured['height_mm']
+                measured['height_mm'] = apply_position_correction(
+                    measured['height_mm'], measured['center_px'], model)
+            if last is None:
+                with self.sh.lock:
+                    self.integration.reason = '待测：深度请求超时或流程已复位'
+                return
+            frame, captured_at = last
+            if measured.get('center_px') and measured.get('cap_ellipse'):
+                # ★ 测完在画面上画出顶盖椭圆和圆心，供操作者确认定位对不对（保留20秒）
+                ell = measured['cap_ellipse']
+                with self.sh.lock:
+                    self._auto_cap_draw = dict(center=list(measured['center_px']),
+                                               axes=list(ell['axes']), angle=float(ell.get('angle', 0.0)),
+                                               ok=bool(measured.get('ok')), until=time.monotonic() + 20.0,
+                                               generation=generation)
+            print('[auto-height] 测量 ok=%s height=%s center=%s frames=%s/%s reason=%s' % (
+                measured.get('ok'), measured.get('height_mm'), measured.get('center_px'),
+                measured.get('frames_valid'), measured.get('frames_used'), measured.get('reason')), flush=True)
+            with self.sh.lock:
+                if generation != self._e_generation:
+                    return
+                stamp = EvidenceStamp(frame.index, captured_at, frame.left.shape[:2])
+                self.integration.accept_auto_height(frame, stamp, measured, generation, stage)
+                self.integration.workflow.update(len(self.sequence.done),
+                                                 self.sequence.started,
+                                                 self.integration.results, self._e_generation,
+                                                 self.sequence.verdict.level)
+                result = self.integration.results.get(stage['name'], {})
+                ok = bool(result.get('ok')) and result.get('height_conforms') is True
+                value = result.get('height_mm')
+                if ok:
+                    self._auto_height_retry = 0
+                    message = '合格 %.2f mm' % value
+                else:
+                    self._auto_height_retry = int(getattr(self, '_auto_height_retry', 0)) + 1
+                    if value is not None:
+                        message = '不合格 %.2f mm，继续自动检测（已重试 %d 次）' % (
+                            value, self._auto_height_retry)
+                    else:
+                        message = '测量无效（%s），继续自动检测（已重试 %d 次）' % (
+                            str(measured.get('reason', ''))[:10], self._auto_height_retry)
+                self._auto_ui = dict(zone=zone, progress=float(self._auto_height_cfg['hold_seconds']),
+                                     hold=float(self._auto_height_cfg['hold_seconds']),
+                                     message=message, ok=ok, stage=stage['label'],
+                                     color='ok' if ok else 'warn')
+        except Exception as exc:                          # noqa: BLE001
+            self._c_fail('顶盖自动检测异常：' + repr(exc))
+        finally:
+            self._auto_height_busy = False
+            self._auto_height_gate.reset()
+
+    def _auto_length_tick(self, frame, seg, stamp, generation, done):
+        """单窗口自动长度检测：主界面画框 + 进度，进框短稳即测。"""
+        import os as _os
+        from .integration import assess_height
+        from .ui.auto_inspect import AutoLengthSession
+        from .ui.auto_length_zone import candidate
+        from .ui.zone_geometry import (calibrated_measure, endpoints_visible,
+                                       measurement_mask)
+
+        if self._auto_session is None:
+            stage = next((s for s in self.integration.stages
+                          if s.get('auto_zone') and s.get('mode') == 'length'), None)
+            if stage is None:
+                return False
+            cfg = load_config(str(Path(__file__).resolve().parents[1] / 'config/auto_inspect.yaml'))
+            settings = dict(cfg.data)
+            cal = Path(__file__).resolve().parents[1] / 'config' / settings['calibration_file']
+            self._auto_session = AutoLengthSession(settings, stage,
+                                                   json.loads(cal.read_text(encoding='utf-8')))
+        sess = self._auto_session
+        stage = sess.stage
+        done = len(self.sequence.done)
+        force = _os.environ.get('ASSEMBLY_AUTO_FORCE') == '1'
+        measured_before = self.integration.results.get(stage['name'], {})
+        if not force and (not self.sequence.started or done != int(stage['at_step'])
+                          or measured_before.get('ok')):
+            sess.reset()
+            with self.sh.lock:
+                self._auto_ui = None
+            return False
+        now = time.monotonic()
+        if sess.armed_at is None:
+            sess.armed_at = now
+        remaining = sess.arm_delay - (now - sess.armed_at)
+        if remaining > 0:
+            with self.sh.lock:
+                self._auto_ui = dict(zone=list(sess.zone), progress=None, hold=sess.hold,
+                                     message='自动检测 %.1f s 后开始' % remaining,
+                                     ok=False, stage=stage['label'], color='warn')
+            return True
+        if frame is None or seg is None or frame.index == sess.last_index:
+            return True
+        sess.last_index = frame.index
+        local_mask = measurement_mask(frame.left, seg, sess.settings)
+        metrics, reason, empty = candidate(seg, sess.zone, sess.settings, mask=local_mask)
+        if metrics is not None and not endpoints_visible(frame.left, local_mask,
+                                                         sess.zone, sess.settings):
+            metrics, reason = None, '请露出底座和螺纹尖端'
+        status = sess.gate.update(now, metrics, empty)
+        message, ok = reason, False
+        if status.get('trigger'):
+            try:
+                measured, _ = calibrated_measure(local_mask, sess.zone, sess.calibration)
+            except Exception as exc:                      # noqa: BLE001
+                measured, message = None, '测量异常：' + repr(exc)
+            conforms = (assess_height(measured['length_mm'], stage['baseline_mm'],
+                                      stage['tolerance_mm'], stage['upper_limit_mm'])
+                        if measured is not None and measured.get('ok')
+                        and measured.get('length_mm') is not None and stage['accepted'] else None)
+            if conforms:
+                self.integration.accept_length_result(frame, stamp, measured, generation,
+                                                      stage, sess.zone)
+                self.integration.workflow.update(len(self.sequence.done),
+                                                 self.sequence.started,
+                                                 self.integration.results, self._e_generation,
+                                                 self.sequence.verdict.level)
+                ok = True
+                message = '合格 %.2f mm' % measured['length_mm']
+                sess.reset()
+            elif measured is not None and measured.get('length_mm') is not None:
+                message = '不合格 %.2f mm（%.1f~%.1f）' % (measured['length_mm'],
+                                                          stage['min_mm'], stage['max_mm'])
+                sess.gate.reset()
+            else:
+                message = '测量无效，请重放'
+                sess.gate.reset()
+        with self.sh.lock:
+            self._auto_ui = dict(zone=list(sess.zone), progress=float(status.get('elapsed', 0.)),
+                                 hold=sess.hold, message=message, ok=ok,
+                                 stage=stage['label'], color=status.get('color'))
         return True
 
     def _d_current_snapshot(self):
@@ -432,20 +976,90 @@ class Pipeline:
             raise RuntimeError('未启用D开工模式')
         return copy.deepcopy(self._d_current_snapshot()[1])
 
+    def _spoke_debug(self):
+        """调试 JSONL 用：辐条确认结论 / 最近一次单帧观测 / 调用次数与耗时；未启用为 None。"""
+        stage = getattr(self, 'd_spoke', None)
+        if stage is None:
+            return None
+        def brief(r):
+            return None if r is None else {'status': r.status, 'missing': list(r.missing),
+                                           'unknown': list(r.unknown), 'summary': r.summary()}
+        return {'confirmed': brief(stage.confirmed), 'last': brief(stage.last),
+                'calls': stage.calls,
+                'ms': None if self._d_spoke_ms is None else round(self._d_spoke_ms, 1)}
+
+    def _dump_debug(self, path: str, result, observation, objects, seg) -> None:
+        """每帧判定结果追加到 JSONL（仅在 ASSEMBLY_DEBUG_JSONL 设置时启用）。
+
+        ★ 为什么需要：`evaluate_prestart` 是**单帧硬判据** —— A/C 跨帧、观测过期、
+          C 无盘 / 方向拒识 / 槽位不全，任意一条不成立整帧就 unknown 并只留一句
+          reason。界面上"一下有一、一下没有"的抖动，肉眼根本看不出断在哪一条，
+          只有把每帧的 reason 落盘才能数出是哪一条在反复触发。
+        环境变量未设置时调用点直接跳过，对现场零影响。
+        """
+        try:
+            rec = {
+                'ts': round(time.time(), 3),
+                'allow_start': bool(getattr(result, 'allow_start', False)),
+                'state': getattr(result, 'state', ''),
+                'valid': bool(getattr(result, 'valid', False)),
+                'stable_frames': int(getattr(result, 'stable_frames', 0) or 0),
+                'reason': getattr(result, 'reason', '') or '',
+                'glove_count': int(getattr(seg, 'glove_count', 0) or 0),
+                'spoke': self._spoke_debug(),
+                'slots': {sid: {'state': sr.state, 'expected': sr.expected,
+                                'observed': sr.observed, 'reason': sr.reason}
+                          for sid, sr in (getattr(result, 'slots', {}) or {}).items()},
+                'obs': {
+                    'found': bool(getattr(observation, 'found', False)),
+                    'orient_ok': bool(getattr(observation, 'orientation_ok', False)),
+                    'current': bool(getattr(observation, 'observed_current', False)),
+                    'state': getattr(observation, 'state', ''),
+                    'score': round(float(getattr(observation, 'score', -1.0)), 4),
+                    'margin': round(float(getattr(observation, 'margin', 0.0)), 4),
+                    'reason': getattr(observation, 'reason', '') or '',
+                    'slots': sorted((getattr(observation, 'slots', {}) or {}).keys()),
+                },
+                'objects': [{'part': getattr(o, 'part', ''),
+                             'confirmed': bool(getattr(o, 'confirmed', False)),
+                             'source': getattr(o, 'source', '')} for o in (objects or [])],
+                # ★ 四个朝向假设的分数：用来验证"赢家分支没有逐帧乱跳"。
+                #   只把分数低当成"拒识"会掩盖真正危险的情况 —— 方向选错。
+                'cands': [{'branch': int(c.get('branch', -1)),
+                           'score': round(float(c.get('score', 0.0)), 4),
+                           'theta': round(float(c.get('theta_deg', 0.0)), 3)}
+                          for c in (getattr(observation, 'candidates', []) or [])],
+            }
+            with open(path, 'a', encoding='utf-8') as fh:
+                fh.write(json.dumps(rec, ensure_ascii=False) + '\n')
+        except Exception:                                     # noqa: BLE001
+            pass          # 调试通道绝不允许影响主流程
+
     def _build_d_ui_state(self):
         frame, result, observation, polygons, audit = self._d_current_snapshot()
         st = UIState(frame=frame.left if frame else None)
+        # ★ 2026-12-03 显示与识别解耦（仅 deployment_runtime.live_preview: true 时启用，默认关闭）：
+        #   界面画面改用采集线程最新相机帧，框/文字仍是上一次识别结果（坐标同一像素系）；
+        #   尺寸与识别帧不一致时不替换。显示fps与识别更新率分开统计，补帧不算识别帧率。
+        if (self.deployment_runtime or {}).get('live_preview') and st.frame is not None:
+            with self.sh.lock:
+                live = self._c_input
+            if live is not None and live[0].left is not None and live[0].left.shape == st.frame.shape:
+                st.frame = live[0].left
         st.level = OK if result.allow_start else ERROR if result.state == 'alarm' else WARN
         st.title = ('D：可以开始组装' if result.allow_start else
                     'D：错放/缺件报警' if result.state == 'alarm' else 'D：等待确认')
         names = self.wp.get('parts')
         label = lambda pid: names.get(pid, {}).get('name', pid) if pid else '未知'
-        states = {'match': '匹配', 'missing': '缺件', 'wrong': '错件', 'unknown': '不确定'}
+        states = {'match': '匹配', 'missing': '缺件', 'wrong': '错件', 'unknown': '不确定',
+                  'incomplete': '零件不完整'}
         alarms = []
         for sid, row in result.slots.items():
             st.detail.append('%s槽：%s' % (label(row.expected), states[row.state]))
             st.detail.append('当前：空槽' if row.state == 'missing' else '当前身份：' + label(row.observed))
-            if row.state in ('missing', 'wrong'):
+            if row.state == 'incomplete':
+                alarms.append(label(row.expected) + row.reason)
+            elif row.state in ('missing', 'wrong'):
                 alarms.append(('缺少' + label(row.expected)) if row.state == 'missing' else
                               ('应为%s，实为%s' % (label(row.expected), label(row.observed))))
             if result.valid and sid in polygons:
@@ -457,14 +1071,20 @@ class Pipeline:
                     continue
                 rows = [r for r in result.slots.values() if r.object_index == index]
                 state = rows[0].state if len(rows) == 1 else 'unknown'
-                color = ERROR if state == 'wrong' else OK if state == 'match' else WARN
+                color = ERROR if state in ('wrong', 'incomplete') else OK if state == 'match' else WARN
                 st.polygons.append((obj.contour.copy(), color, 3))
                 identity_label = label(obj.part) if obj.confirmed else '身份待确认'
                 if obj.source == 'partial':
                     identity_label += '（当前残片）'
                 st.boxes.append((cv2.boundingRect(obj.contour), identity_label, color))
-            if audit.get('glove_bbox') is not None:
-                st.boxes.append((audit['glove_bbox'], '手套遮挡', WARN))
+            # ★ 兼容只有 `glove_bbox` 的老调用方/老测试：新字段缺失时退回单框。
+            #   标签规则：只有一只时仍是「手套遮挡」（与旧版逐字节一致），
+            #   两只及以上才带序号，避免把老断言改成另一种写法。
+            gboxes = (audit.get('glove_bboxes')
+                      or ([audit['glove_bbox']] if audit.get('glove_bbox') is not None else []))
+            for i, gbox in enumerate(gboxes, start=1):
+                label = '手套遮挡' if len(gboxes) == 1 else '手套遮挡%d' % i
+                st.boxes.append((gbox, label, WARN))
         if result.reason:
             st.detail.insert(0, result.reason)
         st.detail.append('仅开工联检，未启动工序')
@@ -484,25 +1104,97 @@ class Pipeline:
             st.stats['流程已开工'] = '是' if started else '否'
             if self.integration is not None:
                 self.integration.decorate(st, started)
+                st.auto = self._auto_snapshot()
+                draw = getattr(self, '_auto_cap_draw', None)
+                if draw and time.monotonic() < draw['until'] and draw['generation'] == self._e_generation:
+                    cx, cy = draw['center']
+                    a, b = draw['axes']                       # 椭圆半轴（像素）
+                    ring = cv2.ellipse2Poly((int(round(cx)), int(round(cy))), (int(round(a)), int(round(b))),
+                                            int(round(draw['angle'])), 0, 360, 12)
+                    # 白色粗线：绿垫上绿色线看不清；测量不通过时用WARN区分
+                    color = IDLE if draw['ok'] else WARN
+                    st.polygons.append((ring.reshape(-1, 1, 2), color, 3))      # 顶盖椭圆轮廓
+                    r = 5                                                       # 圆心：小菱形
+                    st.polygons.append((np.array([[cx, cy - r], [cx + r, cy], [cx, cy + r], [cx - r, cy]],
+                                                 np.int32).reshape(-1, 1, 2), color, 3))
+                if st.workflow is not None and (self.c_error or not result.valid):
+                    st.workflow['fault'] = True
+                    st.workflow['complete'] = False
+                    st.banner = self.c_error or result.reason or '当前观测不可用'
+                    st.workflow['action'] = '等待可靠画面，请处理提示'
+                if self.deployment_timing:
+                    st.detail.insert(0, 'Pi功能联调：时效%.1fs / 间隔%.1fs；非实时性能验收' % (
+                        self.deployment_timing['max_age_s'], self.deployment_timing['max_gap_s']))
         return st
 
     def inspect_integration(self):
-        """UI主线程选冻结同帧测区；采集和流程窗口保持运行。"""
+        """UI主线程选冻结同帧测区；采集和流程窗口保持运行。
+
+        ★ 2026-10-28 分阶段测高：允许测量的取件进度由集成配置的 `height_stages`
+          决定（现场为 2/4 测立柱、4/4 测顶盖），不再写死 4/4。
+        ★ 2026-10-29 增加 `mode: length`：横放件量长度，只用 2D 轮廓、**不要深度**
+          （立柱高反光，D435 在它身上没有有效深度点）。
+        """
+        step = len(self.sequence.done)
+        stage = self.integration.stage_for_step(step)
+        if stage is not None and stage.get('mode') == 'direction':
+            self.integration.reason = '方向自动检测：底座对准十字，手移开后保持静止'
+            return
+        if stage is not None and stage.get('auto_zone') and self._auto_session is not None:
+            self.integration.reason = '自动检测已启用：把立柱放进画面绿框，无需按键'
+            return
         with self.sh.lock:
-            self.integration.reset()
+            if self.integration.workflow is None:
+                self.integration.reset()
+            elif stage is not None:
+                self.integration.results.pop(stage['name'], None)
+                self.integration.reason = '待测：正在选择测区'
             frame, result, _, _, _ = self._d_current_snapshot()
-            if (frame is None or not self.sequence.started or len(self.sequence.done) != len(self.sequence.order)
+            if (frame is None or not self.sequence.started or stage is None
                     or time.monotonic() - result.stamp.captured_at > self.c_max_age_s):
-                self.integration.reason = '待测：需要当前有效观测及取件4/4'
+                if stage is None:
+                    self.integration.reason = ('待测：需要当前有效观测及取件' +
+                                               self.integration.allowed_steps_text())
+                else:
+                    self.integration.reason = '待测：需要当前有效观测及取件%d/4' % step
                 return
             generation = self._e_generation
             stamp = result.stamp
             # 帧对象已归本次采集所有，不用后续画面替换选区底图。
-        if frame.depth_points_mm is None:
-            self.integration.reason = '无法测量：本帧无原生深度'
+        if stage.get('mode') == 'length':
+            self._inspect_length(frame, stamp, generation, stage)
             return
+        if frame.depth_points_mm is None:
+            if not any(t.is_alive() for t in self._threads):
+                self.integration.reason = '无法测量：本帧无原生深度'
+                return
+            request = dict(generation=generation, ready=threading.Event(), sample=None)
+            with self.sh.lock:
+                if generation != self._e_generation:
+                    return
+                self._integration_depth_request = request
+                self.integration.reason = '待测：正在请求同帧深度'
+            # 等待有上限；不在UI线程读相机，不借旧深度配新彩色。
+            timeout = self.c_max_age_s + float(self.cam.get('realsense.timeout_ms', 1000)) / 1000.
+            request['ready'].wait(timeout)
+            with self.sh.lock:
+                if self._integration_depth_request is request:
+                    self._integration_depth_request = None
+                sample = request['sample']
+                if (sample is None or generation != self._e_generation or self.sh.quit
+                        or len(self.sequence.done) != step):
+                    self.integration.reason = '待测：深度请求超时、取消或流程已复位'
+                    return
+                frame, captured_at = sample
+                from .core.checks import EvidenceStamp
+                stamp = EvidenceStamp(frame.index, captured_at, frame.left.shape[:2])
+                if (frame.depth_points_mm is None
+                        or not 0 <= time.monotonic() - captured_at <= self.c_max_age_s):
+                    self.integration.reason = '无法测量：请求帧缺深度或已过期'
+                    return
         rects = []
-        for name in ('Reference: bare green mat only', 'Target: current assembly CAP top only'):
+        for name in ('Reference: bare green mat only',
+                     'Target: current assembly %s top only' % stage['target']):
             window = '%s | frame %s | ENTER confirm / C cancel' % (name, frame.index)
             rect = cv2.selectROI(window, frame.left, showCrosshair=True, fromCenter=False)
             cv2.destroyWindow(window)
@@ -511,14 +1203,214 @@ class Pipeline:
                 return
             rects.append(rect)
         with self.sh.lock:
-            if generation != self._e_generation or len(self.sequence.done) != len(self.sequence.order):
-                self.integration.reset()
+            if generation != self._e_generation or len(self.sequence.done) != step:
+                if generation != self._e_generation or self.integration.workflow is None:
+                    self.integration.reset()
+                self.integration.reason = '进度已变化，请按当前步骤重测'
                 return
             try:
-                self.integration.measure(frame, stamp, *rects, generation)
+                self.integration.measure(frame, stamp, *rects, generation, stage=stage)
+                if self.integration.workflow is not None:
+                    self.integration.workflow.update(len(self.sequence.done), self.sequence.started,
+                        self.integration.results, self._e_generation, self.sequence.verdict.level)
             except ValueError as exc:
-                self.integration.reset()
+                if self.integration.workflow is None:
+                    self.integration.reset()
                 self.integration.reason = '无法测量：' + str(exc)
+
+    def _inspect_length(self, frame, stamp, generation, stage):
+        if not stage.get('auto_zone'):
+            return self._inspect_length_manual(frame, stamp, generation, stage)
+        return self._inspect_length_auto(frame, stamp, generation, stage)
+
+    def _inspect_length_manual(self, frame, stamp, generation, stage):
+        """★ 2026-10-29 长度阶段：只选一个测区，用同一帧的金属掩膜量轮廓长边。
+
+        不请求深度、不借旧掩膜：分割就在这张冻结帧上做（~100ms，UI 线程一次性）。
+        """
+        window = ('Target: current assembly %s length | frame %s | ENTER confirm / C cancel'
+                  % (stage['target'], frame.index))
+        rect = cv2.selectROI(window, frame.left, showCrosshair=True, fromCenter=False)
+        cv2.destroyWindow(window)
+        if rect[2] <= 0 or rect[3] <= 0:
+            with self.sh.lock:
+                self.integration.reason = '待测：人工选区已取消'
+            return
+        mmpp = self.tray.mm_per_px(1.0)
+        seg, error = None, ''
+        try:
+            seg = self.segmenter.segment(frame.left, ts=frame.ts, scale=1.0,
+                                         want_features=False, work_roi=None,
+                                         mm_per_px=mmpp)
+        except Exception as exc:                       # noqa: BLE001
+            error = '分割异常：' + repr(exc)
+        with self.sh.lock:
+            if generation != self._e_generation or len(self.sequence.done) != int(stage['at_step']):
+                if generation != self._e_generation or self.integration.workflow is None:
+                    self.integration.reset()
+                self.integration.reason = '进度已变化，请按当前步骤重测'
+                return
+            if error:
+                if self.integration.workflow is None:
+                    self.integration.reset()
+                self.integration.reason = '无法测量：' + error
+                return
+            mask = seg.brass_mask if seg is not None and seg.brass_mask is not None else (
+                seg.metal_mask if seg is not None else None)
+            if mask is None or mask.shape[:2] != frame.left.shape[:2]:
+                if self.integration.workflow is None:
+                    self.integration.reset()
+                self.integration.reason = '无法测量：缺少同帧金属掩膜'
+                return
+            try:
+                self.integration.measure_length(frame, stamp, rect, generation,
+                                                stage=stage, mask=mask, mm_per_px=mmpp)
+                if self.integration.workflow is not None:
+                    self.integration.workflow.update(len(self.sequence.done), self.sequence.started,
+                        self.integration.results, self._e_generation, self.sequence.verdict.level)
+            except ValueError as exc:
+                if self.integration.workflow is None:
+                    self.integration.reset()
+                self.integration.reason = '无法测量：' + str(exc)
+
+    def _inspect_length_auto(self, frame, stamp, generation, stage):
+        """按 I 后自动生成长度框：固定检测区 + 2 秒稳定 + 自动测量。
+
+        不阻塞采集/处理线程：每帧读取 D 处理线程发布的最新全分辨率帧和分割。
+        合格后写入 integration 结果并关闭本窗口，主界面进入下一步。
+        """
+        from .integration import assess_height
+        from .ui.base import find_cjk_font
+        from .ui.opencv_renderer import _Text
+
+        root = Path(__file__).resolve().parents[1]
+        if getattr(self, '_auto_length_cfg', None) is None:
+            cfg = load_config(str(root / 'config/auto_length_zone_preview.yaml'))
+            self._auto_length_cfg = dict(cfg.data)
+            cal = root / 'config' / self._auto_length_cfg['calibration_file']
+            self._auto_length_cal = json.loads(cal.read_text(encoding='utf-8'))
+        settings = self._auto_length_cfg
+        zone = tuple(int(v) for v in settings['zone'])
+        gate = PlacementGate(settings)
+        text = _Text(find_cjk_font(), 1.0)
+        window = 'AUTO LENGTH | step %d | Q cancel' % int(stage['at_step'])
+        cv2.namedWindow(window, cv2.WINDOW_NORMAL)
+        cv2.resizeWindow(window, 960, 540)
+        cv2.moveWindow(window, 0, 0)
+        try:
+            # 主界面是全屏窗口；不置顶时覆盖层会藏在它后面，操作者以为卡死。
+            cv2.setWindowProperty(window, cv2.WND_PROP_TOPMOST, 1)
+        except Exception:                                   # noqa: BLE001
+            pass
+
+        def draw(image, status, reason, message='', color=None):
+            canvas = image.copy()
+            x, y, w, h = zone
+            cv2.rectangle(canvas, (x, y), (x + w, y + h),
+                          color or ((154, 218, 65) if status.get('color') == 'green'
+                                    else (81, 196, 248)), 3)
+            items = [('自动长度检测 · 保持2秒', (18, 26), (244, 240, 232), 20, 'la'),
+                     ('稳定 %.1f / %.1f 秒' % (
+                         min(settings['hold_seconds'], float(status.get('elapsed', 0.))),
+                         settings['hold_seconds']), (18, 442), (244, 240, 232), 20, 'la'),
+                     (str(reason)[:38], (18, 466), (173, 160, 141), 14, 'la')]
+            if message:
+                items.append((str(message)[:36], (18, 52),
+                              color or (244, 240, 232), 20, 'la'))
+            text.draw(canvas, items)
+            cv2.imshow(window, cv2.resize(canvas, (960, 540), interpolation=cv2.INTER_LINEAR))
+
+        last_index, last = -1, None
+        fail_text = ''
+        status = dict(color='yellow', elapsed=0., trigger=False, measured=False)
+        reason = '等待相机画面'
+        try:
+            while not self.sh.quit:
+                with self.sh.lock:
+                    if generation != self._e_generation or len(self.sequence.done) != int(stage['at_step']):
+                        self.integration.reason = '进度已变化，自动长度检测已关闭'
+                        return
+                    snap = self._d_snapshot
+                    pair = getattr(self, '_d_seg', None)
+                    if snap is None or pair is None:
+                        f = result = seg = None
+                    else:
+                        f, result, _, _, _ = snap
+                        seg = pair[1] if pair[0] == f.index else None
+                now = time.monotonic()
+                if f is None or seg is None:
+                    status = gate.update(now, hard=True)
+                    reason = '等待相机画面'
+                    last = None
+                elif f.index != last_index:
+                    last_index = f.index
+                    h, w = f.left.shape[:2]
+                    x, y, zw, zh = zone
+                    if x < 0 or y < 0 or x + zw > w or y + zh > h:
+                        self.integration.reason = '自动长度框超出相机画面'
+                        return
+                    local_mask = measurement_mask(f.left, seg, settings)
+                    metrics, reason, empty = candidate(seg, zone, settings, mask=local_mask)
+                    if metrics is not None and not endpoints_visible(f.left, local_mask, zone, settings):
+                        metrics = None
+                        reason = '手可扶，请露出底座外侧面和螺纹尖端'
+                    status = gate.update(now, metrics, empty)
+                    last = (f, status, reason)
+                    if status.get('trigger'):
+                        try:
+                            measured, _ = calibrated_measure(local_mask, zone, self._auto_length_cal)
+                        except Exception as exc:                 # noqa: BLE001
+                            measured = None
+                            fail_text = '测量异常：' + str(exc)
+                        else:
+                            fail_text = ''
+                        conforms = (assess_height(measured['length_mm'], stage['baseline_mm'],
+                                                  stage['tolerance_mm'], stage['upper_limit_mm'])
+                                    if measured is not None and measured.get('ok')
+                                    and measured.get('length_mm') is not None
+                                    and stage['accepted'] else None)
+                        if conforms:
+                            with self.sh.lock:
+                                if (generation != self._e_generation
+                                        or len(self.sequence.done) != int(stage['at_step'])):
+                                    self.integration.reason = '进度已变化，自动长度检测已关闭'
+                                    return
+                                self.integration.accept_length_result(
+                                    f, result.stamp, measured, generation, stage, zone)
+                                if self.integration.workflow is not None:
+                                    self.integration.workflow.update(
+                                        len(self.sequence.done), self.sequence.started,
+                                        self.integration.results, self._e_generation,
+                                        self.sequence.verdict.level)
+                            draw(f.left, status, reason,
+                                 '合格 %.2f mm，检测完成' % measured['length_mm'],
+                                 (154, 218, 65))
+                            cv2.waitKey(600)
+                            return
+                        if measured is not None and measured.get('length_mm') is not None:
+                            fail_text = '不合格：%.2f mm（%.1f~%.1f），请移出后重放' % (
+                                measured['length_mm'], stage['min_mm'], stage['max_mm'])
+                        elif not fail_text:
+                            fail_text = '不合格：测量无效，请移出后重放'
+                if fail_text and not status.get('measured'):
+                    fail_text = ''
+                if last is not None:
+                    f_last, status_last, reason_last = last
+                    draw(f_last.left, status_last, reason_last, fail_text,
+                         (103, 105, 246) if fail_text else None)
+                else:
+                    draw(np.zeros((480, 640, 3), np.uint8), status,
+                         reason, '等待相机画面')
+                key = cv2.waitKey(1) & 0xFF
+                if key in (27, ord('q'), ord('c')):
+                    self.integration.reason = '自动长度检测已取消'
+                    return
+                time.sleep(0.01)
+        finally:
+            try:
+                cv2.destroyWindow(window)
+            except Exception:                                   # noqa: BLE001
+                pass
 
     def _c_loop(self):
         while not self.sh.quit:
@@ -879,6 +1771,16 @@ class Pipeline:
                 self._d_snapshot = None
                 if self.integration is not None:
                     self.integration.reset()
+                    self._direction_session = None
+                    self._auto_ui = None
+                    self.integration.generation = self._e_generation
+                    if self._integration_depth_request is not None:
+                        self._integration_depth_request['ready'].set()
+                        self._integration_depth_request = None
+                if getattr(self, '_prepared', None) is not None:
+                    with self._prep_cv:
+                        self._prepared = None
+                        self._prep_cv.notify_all()
             return
         if self.c_mode:
             return
@@ -956,8 +1858,12 @@ class Pipeline:
             for b in seg.brass_blobs[:6]:
                 part = self._label_for(b.centroid, scale)
                 st.boxes.append((b.bbox, part, OK))
-            if seg.glove_bbox is not None:
-                st.boxes.append((seg.glove_bbox, "手套", WARN))
+            # ★ 每只手套一个框：两只手同时入画时都要画出来
+            for i, gbox in enumerate(getattr(seg, 'glove_bboxes', None) or
+                                     ([seg.glove_bbox] if seg.glove_bbox is not None else []),
+                                     start=1):
+                label = "手套" if (getattr(seg, 'glove_count', 1) or 1) == 1 else f"手套{i}"
+                st.boxes.append((gbox, label, WARN))
 
         if verdict.level == ERROR:
             st.banner = verdict.title

@@ -108,6 +108,9 @@ def main():
         pipe = Pipeline(cam, wp, Config(), integration_path=path)
     assert factory.call_args.args[0].get('depth.enabled')
     assert factory.call_args.args[0].get('realsense.controls') == cam.get('realsense.controls')
+    # ★ 2026-10-25: 10-24 加了 D-prep 预分割线程后，_d_process_once 改从 _prepared 取帧；
+    #   本用例是直接写 _c_input 的注入式测试，关掉 prep 线程以走原来的 _c_input 分支。
+    pipe._prep_thread = None
     pipe.segmenter, pipe._d_intrinsics = previous.segmenter, previous._d_intrinsics
     image = np.zeros((480,640,3), 'uint8')
     objects = copy.deepcopy(identity.observe(image,None,None)[0])
